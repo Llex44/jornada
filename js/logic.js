@@ -1,0 +1,180 @@
+// Lógica pura de cálculo de jornadas. Todo se trabaja en MINUTOS internamente.
+
+export const DEFAULT_SETTINGS = {
+  horasDiaLibre: 8, // horas de bolsa que cuesta librar un día
+  saldoInicial: 0, // horas que ya tenías en la bolsa antes de usar la app
+  fraccionExtraMin: 0, // 0 = exacto; 15/30/60 = solo cuentan fracciones completas
+  prorratearJornadaCorta: false, // si acabas antes de lo previsto, ¿acumulas solo lo trabajado?
+  tipos: [
+    { id: 'normal', nombre: 'Normal', horas: 9, comidaMin: 60, acumula: 1 },
+    { id: 'exteriores', nombre: 'Exteriores', horas: 10, comidaMin: 60, acumula: 2 },
+  ],
+};
+
+export function toMin(hhmm) {
+  if (!hhmm || !/^\d{1,2}:\d{2}$/.test(hhmm)) return null;
+  const [h, m] = hhmm.split(':').map(Number);
+  return h * 60 + m;
+}
+
+export function fromMin(min) {
+  const m = ((min % 1440) + 1440) % 1440;
+  return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+}
+
+/** Minutos de presencia (fin - inicio). Si fin <= inicio, se entiende que acaba al día siguiente. */
+export function minutosPresencia(j) {
+  const a = toMin(j.inicio);
+  const b = toMin(j.fin);
+  if (a == null || b == null) return 0;
+  let d = b - a;
+  if (d <= 0) d += 1440;
+  return d;
+}
+
+export function minutosTrabajados(j) {
+  return Math.max(0, minutosPresencia(j) - (Number(j.comidaMin) || 0));
+}
+
+/**
+ * Calcula una jornada.
+ * - previstas: horas pactadas de trabajo efectivo (sin comida), p.ej. 9 o 10.
+ * - acumulada: horas que van a la bolsa (p.ej. 1 en normal, 2 en exteriores).
+ * - extra: lo trabajado por encima de lo previsto (respetando la fracción mínima).
+ */
+export function calcularJornada(j, settings = DEFAULT_SETTINGS) {
+  const trabajadas = minutosTrabajados(j);
+  const previstas = Math.round((Number(j.horasPrevistas) || 0) * 60);
+  const acumulaMax = Math.round((Number(j.acumula) || 0) * 60);
+
+  let extra = Math.max(0, trabajadas - previstas);
+  const f = Number(settings.fraccionExtraMin) || 0;
+  if (f > 0) extra = Math.floor(extra / f) * f;
+
+  let acumulada = acumulaMax;
+  if (settings.prorratearJornadaCorta) {
+    const base = previstas - acumulaMax; // p.ej. 9h - 1h = 8h
+    acumulada = Math.min(acumulaMax, Math.max(0, trabajadas - base));
+  }
+
+  const deficit = Math.max(0, previstas - trabajadas);
+  return { trabajadas, previstas, extra, acumulada, deficit };
+}
+
+/** Estado de la bolsa de horas para librar. */
+export function resumenBolsa(registros, settings = DEFAULT_SETTINGS) {
+  let acumulado = 0;
+  let usado = 0;
+  for (const r of registros) {
+    if (r.kind === 'jornada') acumulado += calcularJornada(r, settings).acumulada;
+    else if (r.kind === 'libre') usado += Math.round((Number(r.horas) || 0) * 60);
+  }
+  const saldo = Math.round((Number(settings.saldoInicial) || 0) * 60) + acumulado - usado;
+  const dia = Math.max(1, Math.round((Number(settings.horasDiaLibre) || 8) * 60));
+  const diasDisponibles = saldo > 0 ? Math.floor(saldo / dia) : 0;
+  const resto = saldo > 0 ? saldo % dia : 0;
+  const paraSiguiente = saldo >= 0 ? dia - resto : dia - saldo;
+  return { acumulado, usado, saldo, diasDisponibles, resto, paraSiguiente, dia };
+}
+
+/** Totales de un periodo. `prefijo` es 'YYYY-MM' (mes) o 'YYYY' (año). */
+export function resumenPeriodo(registros, settings, prefijo) {
+  const tot = { dias: 0, trabajadas: 0, previstas: 0, extra: 0, extraPendiente: 0, acumulada: 0, librado: 0, diasLibres: 0 };
+  const porProyecto = new Map();
+  for (const r of registros) {
+    if (!r.fecha || !r.fecha.startsWith(prefijo)) continue;
+    if (r.kind === 'libre') {
+      tot.librado += Math.round((Number(r.horas) || 0) * 60);
+      tot.diasLibres += 1;
+      continue;
+    }
+    if (r.kind !== 'jornada') continue;
+    const c = calcularJornada(r, settings);
+    const pendiente = r.extraPagada ? 0 : c.extra;
+    tot.dias += 1;
+    tot.trabajadas += c.trabajadas;
+    tot.previstas += c.previstas;
+    tot.extra += c.extra;
+    tot.extraPendiente += pendiente;
+    tot.acumulada += c.acumulada;
+    const k = (r.proyecto || '').trim() || 'Sin proyecto';
+    const p = porProyecto.get(k) || { proyecto: k, dias: 0, trabajadas: 0, extra: 0, extraPendiente: 0, acumulada: 0 };
+    p.dias += 1;
+    p.trabajadas += c.trabajadas;
+    p.extra += c.extra;
+    p.extraPendiente += pendiente;
+    p.acumulada += c.acumulada;
+    porProyecto.set(k, p);
+  }
+  const proyectos = [...porProyecto.values()].sort((a, b) => b.dias - a.dias);
+  return { ...tot, proyectos };
+}
+
+export function extraPendienteTotal(registros, settings) {
+  let t = 0;
+  for (const r of registros) {
+    if (r.kind === 'jornada' && !r.extraPagada) t += calcularJornada(r, settings).extra;
+  }
+  return t;
+}
+
+/** Formato "9h 30m", "45m", "-2h". */
+export function fmtMin(min) {
+  const neg = min < 0;
+  const a = Math.abs(Math.round(min));
+  const h = Math.floor(a / 60);
+  const m = a % 60;
+  let s;
+  if (h && m) s = `${h}h ${String(m).padStart(2, '0')}m`;
+  else if (m) s = `${m}m`;
+  else s = `${h}h`;
+  return (neg ? '−' : '') + s;
+}
+
+/** Horas decimales con coma, para CSV/Excel en español. */
+export function minADecimal(min) {
+  return (Math.round((min / 60) * 100) / 100).toString().replace('.', ',');
+}
+
+export function fechaISO(d = new Date()) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export function mesISO(d = new Date()) {
+  return fechaISO(d).slice(0, 7);
+}
+
+export function moverMes(mes, delta) {
+  const [y, m] = mes.split('-').map(Number);
+  const d = new Date(y, m - 1 + delta, 1);
+  return mesISO(d);
+}
+
+export function nuevoId() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+}
+
+/** Construye un CSV (separador ;) con las jornadas de un periodo. */
+export function aCSV(registros, settings, prefijo) {
+  const cab = ['Fecha', 'Tipo', 'Proyecto', 'Inicio', 'Fin', 'Comida (min)', 'Trabajadas (h)', 'Previstas (h)', 'Extra (h)', 'Extra cobrada', 'Acumuladas (h)', 'Librado (h)', 'Notas'];
+  const filas = [cab];
+  const tipos = new Map(settings.tipos.map((t) => [t.id, t.nombre]));
+  const lista = registros.filter((r) => r.fecha?.startsWith(prefijo)).sort((a, b) => a.fecha.localeCompare(b.fecha));
+  for (const r of lista) {
+    if (r.kind === 'libre') {
+      filas.push([r.fecha, 'Día libre', '', '', '', '', '', '', '', '', '', minADecimal((Number(r.horas) || 0) * 60), r.notas || '']);
+    } else {
+      const c = calcularJornada(r, settings);
+      filas.push([
+        r.fecha, r.tipoNombre || tipos.get(r.tipoId) || '', r.proyecto || '', r.inicio, r.fin, r.comidaMin,
+        minADecimal(c.trabajadas), minADecimal(c.previstas), minADecimal(c.extra), r.extraPagada ? 'Sí' : 'No',
+        minADecimal(c.acumulada), '', r.notas || '',
+      ]);
+    }
+  }
+  const celda = (v) => {
+    const s = String(v ?? '');
+    return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  return '﻿' + filas.map((f) => f.map(celda).join(';')).join('\r\n');
+}
