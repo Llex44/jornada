@@ -5,6 +5,9 @@ import {
 import { cargar, guardar, normalizar, pedirPersistencia, cargarPerfiles, guardarPerfiles, borrarDatosPerfil } from './store.js';
 import { leerXlsx, interpretarLibro } from './importar.js';
 
+/** Sube este número junto con CACHE en sw.js: se ve al final de Ajustes para saber qué versión hay instalada. */
+const VERSION = 6;
+
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const app = $('#app');
@@ -385,7 +388,7 @@ function vAjustes() {
   <div class="actions">
     <button type="button" class="btn danger" data-action="borrar-todo">${ico('trash')}Borrar todos los datos</button>
   </div>
-  <p class="help center">${plural(state.registros.length, 'registro guardado', 'registros guardados')}${perfiles.lista.length > 1 ? ` en «${esc(perfilActivo().nombre)}»` : ''}</p>`;
+  <p class="help center">${plural(state.registros.length, 'registro guardado', 'registros guardados')}${perfiles.lista.length > 1 ? ` en «${esc(perfilActivo().nombre)}»` : ''} · Versión ${VERSION}</p>`;
 }
 
 const VISTAS = { inicio: vInicio, registro: vRegistro, resumen: vResumen, ajustes: vAjustes };
@@ -858,5 +861,20 @@ app.addEventListener('change', (e) => {
 render();
 pedirPersistencia();
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  const sw = navigator.serviceWorker;
+  const yaControlada = !!sw.controller;
+  // Cuando llega una versión nueva, la app se recarga sola (salvo que haya un formulario abierto).
+  let recargada = false;
+  sw.addEventListener('controllerchange', () => {
+    if (!yaControlada || recargada) return;
+    recargada = true;
+    if (sheet.open) toast('Hay una versión nueva. Se verá al cerrar y volver a abrir la app.');
+    else location.reload();
+  });
+  sw.register('sw.js').then((reg) => {
+    // En el iPhone la app no se recarga al volver a ella: cada vez que vuelve a primer plano se comprueba si hay versión nueva.
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') reg.update().catch(() => {});
+    });
+  }).catch(() => {});
 }

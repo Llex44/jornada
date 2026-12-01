@@ -1,7 +1,7 @@
 // Service worker: permite usar la app sin conexión.
 // Sirve desde caché y actualiza en segundo plano (la siguiente apertura ya trae la versión nueva).
-// Al cambiar cualquier archivo de la app, sube el número de CACHE.
-const CACHE = 'jornada-v5';
+// Al cambiar cualquier archivo de la app, sube el número de CACHE (y VERSION en js/app.js, que es el que se ve en Ajustes).
+const CACHE = 'jornada-v6';
 const FUENTES = 'jornada-fuentes-v1';
 const ARCHIVOS = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
@@ -11,7 +11,7 @@ const ARCHIVOS = [
 const HOSTS_FUENTES = ['fonts.googleapis.com', 'fonts.gstatic.com'];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ARCHIVOS)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ARCHIVOS.map((a) => new Request(a, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
@@ -25,7 +25,8 @@ self.addEventListener('activate', (e) => {
 function cacheYRed(request, nombre) {
   return caches.open(nombre).then(async (cache) => {
     const enCache = await cache.match(request, { ignoreSearch: nombre === CACHE });
-    const red = fetch(request)
+    // 'no-cache' obliga a preguntar al servidor: sin esto el iPhone podía quedarse 10 minutos con archivos viejos.
+    const red = fetch(request, nombre === CACHE ? { cache: 'no-cache' } : undefined)
       .then((res) => {
         if (res.ok || res.type === 'opaque') cache.put(request, res.clone());
         return res;
