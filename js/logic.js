@@ -4,6 +4,10 @@ export const DEFAULT_SETTINGS = {
   horasDiaLibre: 8, // horas de bolsa que cuesta librar un día
   saldoInicial: 0, // horas que ya tenías en la bolsa antes de usar la app
   fraccionExtraMin: 0, // 0 = exacto; 15/30/60 = solo cuentan fracciones completas
+  cargaMin: 30, // día de carga: minutos que se alarga la jornada (salen como extra)
+  descargaMin: 30, // día de descarga: minutos que se entra antes (se acumulan)
+  descargaBonus: 20, // euros de bonus por descarga
+  jefeBonus: 50, // euros de bonus por sustituir al jefe ese día
   prorratearJornadaCorta: false, // si acabas antes de lo previsto, ¿acumulas solo lo trabajado?
   tipos: [
     { id: 'normal', nombre: 'Normal', horas: 9, comidaMin: 60, acumula: 1 },
@@ -86,7 +90,7 @@ export function resumenBolsa(registros, settings = DEFAULT_SETTINGS) {
 
 /** Totales de un periodo. `prefijo` es 'YYYY-MM' (mes) o 'YYYY' (año). */
 export function resumenPeriodo(registros, settings, prefijo) {
-  const tot = { dias: 0, trabajadas: 0, previstas: 0, extra: 0, extraPendiente: 0, acumulada: 0, librado: 0, diasLibres: 0 };
+  const tot = { dias: 0, trabajadas: 0, previstas: 0, extra: 0, extraPendiente: 0, extraCobrada: 0, acumulada: 0, librado: 0, diasLibres: 0, bonus: 0, cargas: 0, descargas: 0, jefes: 0 };
   const porProyecto = new Map();
   for (const r of registros) {
     if (!r.fecha || !r.fecha.startsWith(prefijo)) continue;
@@ -109,6 +113,11 @@ export function resumenPeriodo(registros, settings, prefijo) {
     tot.previstas += c.previstas;
     tot.extra += c.extra;
     tot.extraPendiente += pendiente;
+    tot.extraCobrada += c.extra - pendiente;
+    tot.bonus += Number(r.bonus) || 0;
+    if (r.carga) tot.cargas += 1;
+    if (r.descarga) tot.descargas += 1;
+    if (r.jefe) tot.jefes += 1;
     tot.acumulada += c.acumulada;
     const k = (r.proyecto || '').trim() || 'Sin proyecto';
     const p = porProyecto.get(k) || { proyecto: k, dias: 0, trabajadas: 0, extra: 0, extraPendiente: 0, acumulada: 0 };
@@ -121,6 +130,25 @@ export function resumenPeriodo(registros, settings, prefijo) {
   }
   const proyectos = [...porProyecto.values()].sort((a, b) => b.dias - a.dias);
   return { ...tot, proyectos };
+}
+
+/** Horas extra agrupadas por mes (del más reciente al más antiguo), con lo cobrado y lo pendiente. */
+export function extrasPorMes(registros, settings) {
+  const meses = new Map();
+  for (const r of registros) {
+    if (r.kind !== 'jornada') continue;
+    const extra = calcularJornada(r, settings).extra;
+    if (!extra) continue;
+    const k = r.fecha.slice(0, 7);
+    const m = meses.get(k) || { mes: k, pendiente: 0, cobrada: 0, dias: [] };
+    if (r.extraPagada) m.cobrada += extra;
+    else m.pendiente += extra;
+    m.dias.push({ id: r.id, fecha: r.fecha, extra, pagada: !!r.extraPagada, notas: r.notas || '' });
+    meses.set(k, m);
+  }
+  const lista = [...meses.values()].sort((a, b) => b.mes.localeCompare(a.mes));
+  for (const m of lista) m.dias.sort((a, b) => b.fecha.localeCompare(a.fecha));
+  return lista;
 }
 
 export function extraPendienteTotal(registros, settings) {
@@ -169,7 +197,7 @@ export function nuevoId() {
 
 /** Construye un CSV (separador ;) con las jornadas de un periodo. */
 export function aCSV(registros, settings, prefijo) {
-  const cab = ['Fecha', 'Tipo', 'Proyecto', 'Inicio', 'Fin', 'Comida (min)', 'Trabajadas (h)', 'Previstas (h)', 'Extra (h)', 'Extra cobrada', 'Acumuladas (h)', 'Librado (h)', 'Notas'];
+  const cab = ['Fecha', 'Tipo', 'Proyecto', 'Inicio', 'Fin', 'Comida (min)', 'Trabajadas (h)', 'Previstas (h)', 'Extra (h)', 'Extra cobrada', 'Acumuladas (h)', 'Librado (h)', 'Notas', 'Carga/Descarga', 'Bonus (€)'];
   const filas = [cab];
   const tipos = new Map(settings.tipos.map((t) => [t.id, t.nombre]));
   const lista = registros.filter((r) => r.fecha?.startsWith(prefijo)).sort((a, b) => a.fecha.localeCompare(b.fecha));
@@ -185,6 +213,7 @@ export function aCSV(registros, settings, prefijo) {
         r.fecha, r.tipoNombre || tipos.get(r.tipoId) || '', r.proyecto || '', r.inicio, r.fin, r.comidaMin,
         minADecimal(c.trabajadas), minADecimal(c.previstas), minADecimal(c.extra), r.extraPagada ? 'Sí' : 'No',
         minADecimal(c.acumulada), '', r.notas || '',
+        [r.carga && 'Carga', r.descarga && 'Descarga', r.jefe && 'Jefe'].filter(Boolean).join(' + '), r.bonus ? String(r.bonus).replace('.', ',') : '',
       ]);
     }
   }
@@ -237,7 +266,8 @@ export function parteSemanal(registros, settings, lunes) {
       } else continue;
       if (h >= 0) fila.acumuladas += h;
       else fila.compensadas += h;
-      if (r.notas) fila.notas = fila.notas ? `${fila.notas} · ${r.notas}` : r.notas;
+      const nota = [r.carga && 'Carga', r.descarga && 'Descarga', r.jefe && 'Jefe', r.notas].filter(Boolean).join(' · ');
+      if (nota) fila.notas = fila.notas ? `${fila.notas} · ${nota}` : nota;
     }
     tot.compensadas += fila.compensadas;
     tot.acumuladas += fila.acumuladas;

@@ -290,6 +290,7 @@ export function interpretarLibro(hojas, settings, { proyecto = '' } = {}) {
       registros.push({
         ...comun, kind: 'jornada', tipoId: tipo?.id || 'excel', tipoNombre: tipo?.nombre || `Jornada de ${String(f.citadas).replace('.', ',')} h`, proyecto,
         inicio: f.inicio, fin: f.fin, comidaMin: f.comidaMin, horasPrevistas: f.citadas, acumula: f.delta, extraManual: f.extra, extraPagada: false,
+        carga: /(^|[^S])CARGA/.test(norm(f.notas)), descarga: /\bDESC/.test(norm(f.notas)), bonus: 0,
       });
       cuenta.jornadas++;
     } else if (f.kind === 'libre') {

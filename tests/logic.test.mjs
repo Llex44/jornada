@@ -155,3 +155,16 @@ test('importar hojas mensuales: semanas partidas, libranzas y saldo final', () =
   assert.deepEqual([rodaje.inicio, rodaje.fin, rodaje.horasPrevistas, rodaje.acumula, rodaje.extraManual], ['07:30', '22:00', 10, 2, 3.5]);
   assert.equal(calcularJornada(rodaje, S).extra, 210);
 });
+
+import { extrasPorMes } from '../js/logic.js';
+test('extra cobrada y sin cobrar por separado, y bonus de descarga', () => {
+  const regs = [
+    normal({ id: 'a', fecha: '2026-11-03', fin: '18:30', carga: true }),
+    normal({ id: 'b', fecha: '2026-11-04', fin: '19:00', extraPagada: true }),
+    normal({ id: 'c', fecha: '2026-11-05', inicio: '07:30', horasPrevistas: 9.5, acumula: 1.5, descarga: true, bonus: 20 }),
+  ];
+  const r = resumenPeriodo(regs, S, '2026-11');
+  assert.deepEqual([r.extra, r.extraPendiente, r.extraCobrada, r.bonus, r.cargas, r.descargas, r.acumulada], [90, 30, 60, 20, 1, 1, 210]);
+  const [m] = extrasPorMes(regs, S);
+  assert.deepEqual([m.mes, m.pendiente, m.cobrada, m.dias.length], ['2026-11', 30, 60, 2]);
+});

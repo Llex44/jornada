@@ -40,11 +40,29 @@ node --test tests/
 Ajustes → **Exportar copia** descarga un `.json` con todo. **Importar copia** lo restaura (en otro dispositivo también).
 Resumen → **Exportar CSV** genera una hoja para Excel/Numbers con las jornadas del mes o del año.
 
+## Nube (Firebase, plan gratuito)
+
+Con la nube activada aparece en Ajustes la sección **Nube**: cada persona crea su cuenta (email y contraseña)
+y ve las mismas horas en el iPhone y en el ordenador. La app sigue funcionando sin cobertura y sube los cambios al volver.
+Cada perfil puede tener su propia cuenta. El tema y el tamaño de letra son de cada dispositivo y no se sincronizan.
+
+Montarla (una vez):
+1. En https://console.firebase.google.com crea un proyecto (sin Google Analytics). Se queda en el plan gratuito Spark.
+2. **Authentication** → Empezar → activa **Correo electrónico/contraseña**.
+3. **Firestore Database** → Crear base de datos → ubicación `europe-southwest1` (Madrid) → modo producción.
+   En la pestaña **Reglas**, pega el contenido de `firestore.rules` y publica.
+4. Configuración del proyecto → **Tus apps** → añade una app web → copia el objeto `firebaseConfig`
+   en `js/nube-config.js`. Esos datos no son secretos; lo que protege las horas son las reglas.
+
+En la nube cada cuenta guarda `usuarios/{uid}` (ajustes) y `usuarios/{uid}/registros/{id}` (una jornada por documento;
+los borrados quedan marcados). Cada sincronización solo descarga lo que ha cambiado desde la anterior.
+
 ## Archivos
 
 - `js/logic.js` — cálculos (sin interfaz, con tests en `tests/`)
 - `js/store.js` — guardado en el navegador (localStorage) y perfiles
 - `js/importar.js` — lector del Excel (sin librerías)
 - `js/app.js` — interfaz
+- `js/nube.js`, `js/sincro.js`, `js/nube-config.js`, `firestore.rules` — sincronización con Firebase
 - `sw.js`, `manifest.webmanifest`, `icons/` — instalación en la pantalla de inicio y uso sin conexión.
   Si cambias archivos, sube la versión de `CACHE` en `sw.js` para que el móvil coja la nueva.

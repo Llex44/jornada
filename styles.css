@@ -492,3 +492,48 @@ dialog #toast { bottom: calc(1.5rem + env(safe-area-inset-bottom, 0px)); }
   .parte th[scope="row"], .parte thead th:first-child { padding-left: 0.75rem; }
 }
 .stat-v.neg { color: var(--neg); }
+
+/* ---------- Nube ---------- */
+.btn:disabled { opacity: 0.5; cursor: default; transform: none; }
+.nube-cuenta { display: flex; align-items: center; gap: 0.875rem; }
+.nube-ico { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; flex: none; border-radius: 999px; background: var(--bg); color: var(--fg-2); }
+.nube-ico.ok { color: var(--good); }
+.nube-ico.mal { color: var(--neg); }
+.nube-txt { display: flex; flex-direction: column; gap: 0.125rem; min-width: 0; }
+.nube-txt b { overflow-wrap: anywhere; font-size: 1.0625rem; }
+.nube-estado { color: var(--fg-2); font-size: 0.9375rem; }
+.nube-estado.ok { color: var(--good); font-weight: 600; }
+.nube-estado.mal { color: var(--neg); font-weight: 600; }
+.nube-error { margin: 0; color: var(--neg); font-weight: 700; }
+.nube-error:empty { display: none; }
+.opciones { display: flex; flex-direction: column; gap: 0.625rem; }
+.opcion {
+  appearance: none; display: flex; flex-direction: column; gap: 0.25rem; text-align: left; cursor: pointer;
+  padding: 1rem 1.125rem; border: 0; border-radius: var(--r-lg); background: var(--surface); color: var(--fg);
+  transition: background-color .15s, transform .1s;
+}
+.opcion:hover { background: var(--surface-hover); }
+.opcion:active { transform: scale(0.98); }
+.opcion b { font-size: 1.0625rem; }
+.opcion span { color: var(--fg-2); font-size: 0.9375rem; }
+
+/* ---------- Extra cobrada / sin cobrar, carga y descarga ---------- */
+.chip.paid { background: var(--surface); color: var(--fg-2); }
+.chip.bonus { background: color-mix(in srgb, var(--good) 13%, var(--bg)); color: var(--good); }
+.stat-v.paid, .result .r.paid b, .paid { color: var(--fg-2); }
+b.extra { color: var(--extra); }
+.result-note.good { color: var(--good); font-weight: 700; }
+.chip-btn small { font-weight: 600; font-size: 0.8125rem; opacity: 0.75; }
+#f-extras .result { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.xmes { display: flex; flex-direction: column; gap: 0.5rem; background: var(--surface); border-radius: var(--r-lg); padding: 0.875rem 1rem; }
+.xmes + .xmes, details > .xmes { margin-top: 0.625rem; }
+.xmes-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.xmes-head h4 { margin: 0; font-size: 1.0625rem; font-weight: 800; }
+.xmes-head p { margin: 0.125rem 0 0; font-size: 0.9375rem; font-variant-numeric: tabular-nums; }
+.xmes-head .link { margin: 0; }
+.xdias { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.xdias .check { padding: 0.5rem 0; min-height: 2.75rem; }
+.xdias .check span { min-width: 0; font-variant-numeric: tabular-nums; }
+.xdias small { color: var(--fg-2); font-weight: 500; margin-left: 0.25rem; }
+.group .btn { background: var(--bg); }
+.group .btn:hover { background: var(--surface-hover); }

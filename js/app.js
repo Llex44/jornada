@@ -1,12 +1,13 @@
 import {
   calcularJornada, resumenBolsa, resumenPeriodo, extraPendienteTotal, fmtMin, fechaISO, mesISO, moverMes,
-  nuevoId, toMin, fromMin, aCSV, minutosTrabajados, parteSemanal, lunesDe, moverDia,
+  nuevoId, toMin, fromMin, aCSV, minutosTrabajados, parteSemanal, lunesDe, moverDia, extrasPorMes,
 } from './logic.js';
 import { cargar, guardar, normalizar, pedirPersistencia, cargarPerfiles, guardarPerfiles, borrarDatosPerfil } from './store.js';
 import { leerXlsx, interpretarLibro } from './importar.js';
+import * as nube from './nube.js';
 
 /** Sube este número junto con CACHE en sw.js: se ve al final de Ajustes para saber qué versión hay instalada. */
-const VERSION = 6;
+const VERSION = 7;
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -32,6 +33,7 @@ const h1 = (min) => {
   return (min < 0 ? '−' : '') + (Number.isInteger(v * 10) ? v.toFixed(1) : v.toFixed(2)).replace('.', ',');
 };
 const horaCorta = (hhmm) => String(hhmm || '').replace(/^0/, '');
+const euros = (n) => `${String(Math.round((Number(n) || 0) * 100) / 100).replace('.', ',')} €`;
 /** 450 → "7,5" */
 const dec = (min) => (Math.round((min / 60) * 10) / 10).toString().replace('.', ',');
 
@@ -48,6 +50,7 @@ const ICON = {
   sheet: '<rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="M4 9h16M4 14.5h16M10 9v11.5"/>',
   trash: '<path d="M4.5 7h15M10 4h4M6.5 7l1 13h9l1-13"/>',
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+  cloud: '<path d="M7 19h10.5a4 4 0 0 0 .5-7.97A6 6 0 0 0 6.6 9.2 5 5 0 0 0 7 19z"/>',
 };
 const ico = (n) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`;
 
@@ -75,14 +78,25 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', aplicarA
 
 /* ---------- Guardado y avisos ---------- */
 function persistir(msg) {
+  const antes = cargar(perfiles.activo); // para saber qué ha cambiado y subirlo a la nube
   if (!guardar(state, perfiles.activo)) toast('No se ha podido guardar. Exporta una copia desde Ajustes.', true);
-  else if (msg) toast(msg);
+  else {
+    nube.cambiosLocales(antes, state);
+    if (msg) toast(msg);
+  }
   render();
 }
 
 let toastTimer;
 function toast(msg, error = false) {
-  const t = $('#toast');
+  let t = $('#toast');
+  if (!t) {
+    // La hoja se ha repintado con el aviso dentro: se vuelve a crear.
+    t = Object.assign(document.createElement('div'), { id: 'toast' });
+    t.setAttribute('role', 'status');
+    t.setAttribute('aria-live', 'polite');
+    document.body.append(t);
+  }
   // Si hay una hoja abierta, el aviso va dentro para que quede por encima.
   if (sheet.open) sheet.append(t);
   else if (t.parentElement !== document.body) document.body.append(t);
@@ -139,7 +153,13 @@ function filaRegistro(r) {
       <span class="chips">
         ${c.acumulada > 0 ? `<span class="chip good">+${fmtMin(c.acumulada)} acumulada${c.acumulada > 60 ? 's' : ''}</span>` : ''}
         ${c.acumulada < 0 ? `<span class="chip neg">${fmtMin(c.acumulada)} acumuladas</span>` : ''}
-        ${c.extra ? `<span class="chip extra">+${fmtMin(c.extra)} extra${r.extraPagada ? ` ${ico('check')}` : ''}</span>` : ''}
+        ${c.extra ? (r.extraPagada
+    ? `<span class="chip paid">${ico('check')}${fmtMin(c.extra)} extra cobrada${c.extra > 60 ? 's' : ''}</span>`
+    : `<span class="chip extra">+${fmtMin(c.extra)} extra sin cobrar</span>`) : ''}
+        ${r.carga ? '<span class="chip">Carga</span>' : ''}
+        ${r.descarga ? '<span class="chip">Descarga</span>' : ''}
+        ${r.jefe ? '<span class="chip">Jefe</span>' : ''}
+        ${Number(r.bonus) ? `<span class="chip bonus">+${euros(r.bonus)}</span>` : ''}
         ${c.deficit ? `<span class="chip">${fmtMin(c.deficit)} menos</span>` : ''}
       </span>
     </span>
@@ -206,6 +226,7 @@ function vInicio() {
     ${stat('Extra este mes', fmtMin(rm.extra), rm.extra ? 'extra' : '')}
     ${stat('Extra sin cobrar', fmtMin(pend), pend ? 'extra' : '')}
   </section>
+  ${pend ? `<div class="actions"><button type="button" class="btn" data-action="extras">${ico('check')}Apuntar horas extra cobradas</button></div>` : ''}
 
   <div class="sec-head"><h2>Últimos registros</h2>${state.registros.length ? '<button type="button" class="link" data-ir="registro">Ver todo</button>' : ''}</div>
   ${lista(ordenados().slice(0, 5), 'Todavía no hay jornadas. Añade la de hoy para empezar.')}
@@ -299,9 +320,11 @@ function vResumen() {
     ${stat('Horas trabajadas', fmtMin(r.trabajadas))}
     ${stat('Horas acumuladas', fmtMin(r.acumulada), r.acumulada ? 'good' : '')}
     ${stat('Días librados', `${r.diasLibres}<small>${r.librado ? ` · ${fmtMin(r.librado)}` : ''}</small>`)}
-    ${stat('Horas extra', fmtMin(r.extra), r.extra ? 'extra' : '')}
+    ${stat('Extra cobrada', fmtMin(r.extraCobrada), r.extraCobrada ? 'paid' : '')}
     ${stat('Extra sin cobrar', fmtMin(r.extraPendiente), r.extraPendiente ? 'extra' : '')}
+    ${r.cargas || r.descargas || r.jefes || r.bonus ? stat('Cargas y descargas', `${r.cargas} y ${r.descargas}`) + stat(`Bonus${r.jefes ? ` · ${plural(r.jefes, 'día', 'días')} de jefe` : ''}`, euros(r.bonus), r.bonus ? 'good' : '') : ''}
   </section>
+  ${r.extra ? `<div class="actions"><button type="button" class="btn" data-action="extras">${ico('check')}Apuntar horas extra cobradas</button></div>` : ''}
   <div class="sec-head"><h2>Por proyecto</h2></div>
   ${r.proyectos.length ? `<ul class="list projs">${proyectos}</ul>` : '<p class="empty-line">Sin jornadas en este periodo.</p>'}
   <div class="actions">
@@ -341,6 +364,8 @@ function vAjustes() {
   return `
   <h1 class="page-title">Ajustes</h1>
 
+  ${nube.disponible() ? `<h2>Nube</h2><div id="nube-sec">${contenidoNube()}</div>` : ''}
+
   <h2>Perfiles</h2>
   <p class="help">Cada perfil lleva sus propias jornadas y ajustes: otra persona, otro trabajo o uno de pruebas para trastear sin tocar tus datos.</p>
   <div class="group">${listaPerfiles}</div>
@@ -379,8 +404,19 @@ function vAjustes() {
     <label class="btn" for="excel">${ico('sheet')}Importar Excel<input id="excel" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-action="excel" hidden></label>
   </div>
 
+  <h2>Carga, descarga y jefe</h2>
+  <p class="help">Lo que se aplica al marcar «Carga», «Descarga» o «Jefe» en una jornada. En la carga sales más tarde y ese rato va a horas extra; en la descarga entras antes, ese rato se acumula y te dan un bonus; si sustituyes al jefe, te dan otro bonus.</p>
+  <div class="group fields two">
+    <label for="set-carga">Carga: extra (min)<input id="set-carga" type="number" inputmode="numeric" step="5" min="0" data-set="cargaMin" value="${s.cargaMin}"></label>
+    <label for="set-desc">Descarga: acumula (min)<input id="set-desc" type="number" inputmode="numeric" step="5" min="0" data-set="descargaMin" value="${s.descargaMin}"></label>
+    <label for="set-bonus">Descarga: bonus (€)<input id="set-bonus" type="number" inputmode="decimal" step="any" min="0" data-set="descargaBonus" value="${s.descargaBonus}"></label>
+    <label for="set-jefe">Jefe: bonus (€)<input id="set-jefe" type="number" inputmode="decimal" step="any" min="0" data-set="jefeBonus" value="${s.jefeBonus}"></label>
+  </div>
+
   <h2>Copia de seguridad</h2>
-  <p class="help">Tus datos se guardan solo en este dispositivo. Exporta una copia de vez en cuando, y úsala para pasar tus horas del iPhone al ordenador.</p>
+  <p class="help">${nube.vinculado(perfiles.activo)
+    ? 'Tus horas se guardan en este dispositivo y en la nube. Aun así, puedes exportar una copia de vez en cuando.'
+    : `Tus datos se guardan solo en este dispositivo. Exporta una copia de vez en cuando${nube.disponible() ? '' : ', y úsala para pasar tus horas del iPhone al ordenador'}.`}</p>
   <div class="actions">
     <button type="button" class="btn" data-action="exportar">${ico('down')}Exportar copia</button>
     <label class="btn" for="importar">${ico('up')}Importar copia<input id="importar" type="file" accept="application/json,.json" data-action="importar" hidden></label>
@@ -444,6 +480,7 @@ function abrirJornada(reg) {
     fecha: fechaISO(), tipoId: tipo.id, proyecto: ult?.proyecto || '', inicio,
     fin: fromMin(toMin(inicio) + tipo.horas * 60 + tipo.comidaMin),
     comidaMin: tipo.comidaMin, horasPrevistas: tipo.horas, acumula: tipo.acumula, extraManual: null, extraPagada: false, notas: '',
+    carga: false, descarga: false, jefe: false, bonus: 0,
   };
   const proyectos = [...new Set(state.registros.map((x) => x.proyecto).filter(Boolean))];
 
@@ -453,6 +490,11 @@ function abrirJornada(reg) {
     <div class="chip-bar wrap" role="radiogroup" aria-label="Tipo de jornada">
       ${S().tipos.map((t, i) => `<label class="chip-btn"><input type="radio" name="tipoId" value="${esc(t.id)}" ${t.id === r.tipoId ? 'checked' : ''}><span><i class="dot" style="--tile:var(--t${i % 5})"></i>${esc(t.nombre)}</span></label>`).join('')}
       ${!tipoDe(r.tipoId) ? `<label class="chip-btn"><input type="radio" name="tipoId" value="${esc(r.tipoId)}" checked><span>${esc(r.tipoNombre || 'Otro')}</span></label>` : ''}
+    </div>
+    <div class="chip-bar wrap" role="group" aria-label="Carga, descarga y jefe">
+      <label class="chip-btn"><input type="checkbox" name="carga" ${r.carga ? 'checked' : ''}><span>Carga <small>+${fmtMin(S().cargaMin)} extra</small></span></label>
+      <label class="chip-btn"><input type="checkbox" name="descarga" ${r.descarga ? 'checked' : ''}><span>Descarga <small>+${fmtMin(S().descargaMin)} acumulada${Number(S().descargaBonus) ? ` y ${euros(S().descargaBonus)}` : ''}</small></span></label>
+      <label class="chip-btn"><input type="checkbox" name="jefe" ${r.jefe ? 'checked' : ''}><span>Jefe <small>+${euros(S().jefeBonus)}</small></span></label>
     </div>
     <div class="fields two">
       <label for="j-fecha">Fecha<input id="j-fecha" type="date" name="fecha" value="${esc(r.fecha)}" required></label>
@@ -467,10 +509,11 @@ function abrirJornada(reg) {
     <output class="result" id="preview" for="j-inicio j-fin j-comida"></output>
     <details>
       <summary>Horas citadas, acumuladas y extra de este día</summary>
-      <div class="fields three">
+      <div class="fields two">
         <label for="j-prev">Citadas (h)<input id="j-prev" type="number" inputmode="decimal" name="horasPrevistas" step="any" min="0" value="${r.horasPrevistas}"></label>
         <label for="j-acum">Acumula (h)<input id="j-acum" type="number" inputmode="decimal" name="acumula" step="any" value="${r.acumula}"></label>
         <label for="j-extra">Extra (h)<input id="j-extra" type="number" inputmode="decimal" name="extraManual" step="any" min="0" value="${r.extraManual ?? ''}" placeholder="Auto"></label>
+        <label for="j-bonus">Bonus (€)<input id="j-bonus" type="number" inputmode="decimal" name="bonus" step="any" min="0" value="${Number(r.bonus) || 0}"></label>
       </div>
       <p class="help flush">Citadas: las horas de citación sin la comida (de 8:00 a 18:00 son 9). Acumulas lo que pase de ${dec(S().horasDiaLibre * 60)}. Deja «Extra» vacío para que se calcule sola.</p>
     </details>
@@ -495,6 +538,7 @@ function abrirJornada(reg) {
       <span class="r"><small>Trabajadas</small><b>${fmtMin(c.trabajadas)}</b></span>
       <span class="r good"><small>Acumuladas</small><b>+${fmtMin(c.acumulada)}</b></span>
       <span class="r ${c.extra ? 'extra' : 'dim'}"><small>Extra</small><b>${c.extra ? '+' + fmtMin(c.extra) : '0h'}</b></span>
+      ${Number(d.bonus) ? `<span class="result-note good">Bonus de ${euros(d.bonus)}</span>` : ''}
       ${c.deficit ? `<span class="result-note">${fmtMin(c.deficit)} menos de lo citado</span>` : ''}`;
   };
   f.addEventListener('input', (e) => {
@@ -507,6 +551,32 @@ function abrirJornada(reg) {
         f.acumula.value = t.acumula;
         if (!finTocado && toMin(f.inicio.value) != null) f.fin.value = fromMin(toMin(f.inicio.value) + t.horas * 60 + t.comidaMin);
       }
+    }
+    const mover = (campo, min) => {
+      if (toMin(campo.value) != null) campo.value = fromMin(toMin(campo.value) + min);
+    };
+    const sumar = (campo, n) => (campo.value = Math.max(0, Math.round(((Number(campo.value) || 0) + n) * 100) / 100));
+    if (e.target.name === 'carga') {
+      // Carga: se sale más tarde y ese rato cuenta como extra.
+      mover(f.fin, (e.target.checked ? 1 : -1) * (Number(S().cargaMin) || 0));
+      finTocado = true;
+    }
+    if (e.target.name === 'descarga') {
+      // Descarga: se entra antes, ese rato se cita y se acumula, y se cobra el bonus.
+      const signo = e.target.checked ? 1 : -1;
+      const min = Number(S().descargaMin) || 0;
+      mover(f.inicio, -signo * min);
+      sumar(f.horasPrevistas, (signo * min) / 60);
+      sumar(f.acumula, (signo * min) / 60);
+      sumar(f.bonus, signo * (Number(S().descargaBonus) || 0));
+      finTocado = true;
+    }
+    // Jefe: ese día sustituyes al jefe y cobras su bonus. No cambia las horas.
+    if (e.target.name === 'jefe') sumar(f.bonus, (e.target.checked ? 1 : -1) * (Number(S().jefeBonus) || 0));
+    if (e.target.name === 'tipoId' && (f.carga.checked || f.descarga.checked)) {
+      // Al cambiar de tipo las horas parten de cero: se quitan carga y descarga para no sumar dos veces.
+      f.carga.checked = f.descarga.checked = false;
+      f.bonus.value = f.jefe.checked ? Number(S().jefeBonus) || 0 : 0;
     }
     if (e.target.name === 'horasPrevistas') f.acumula.value = Math.max(0, (Number(f.horasPrevistas.value) || 0) - (Number(S().horasDiaLibre) || 8));
     if (e.target.name === 'inicio' && !finTocado && toMin(f.inicio.value) != null) {
@@ -544,6 +614,10 @@ function leerJornada(f) {
     acumula: Number(f.acumula.value) || 0,
     extraManual: f.extraManual.value === '' ? null : Math.max(0, Number(f.extraManual.value) || 0),
     extraPagada: f.extraPagada.checked,
+    carga: f.carga.checked,
+    descarga: f.descarga.checked,
+    jefe: f.jefe.checked,
+    bonus: Math.max(0, Number(f.bonus.value) || 0),
     notas: f.notas.value.trim(),
   };
 }
@@ -627,6 +701,58 @@ function abrirAjuste(reg) {
   abrirHoja();
 }
 
+/* ---------- Horas extra cobradas y sin cobrar ---------- */
+
+function abrirExtras() {
+  const pintar = () => {
+    const meses = extrasPorMes(state.registros, S());
+    const pend = meses.reduce((t, m) => t + m.pendiente, 0);
+    const cob = meses.reduce((t, m) => t + m.cobrada, 0);
+    const bloque = (m) => `<section class="xmes">
+      <div class="xmes-head">
+        <div><h4>${esc(fmtMes(m.mes))}</h4>
+          <p>${m.pendiente ? `<b class="extra">${fmtMin(m.pendiente)} sin cobrar</b>` : ''}${m.pendiente && m.cobrada ? ' · ' : ''}${m.cobrada ? `<span class="paid">${fmtMin(m.cobrada)} cobradas</span>` : ''}</p></div>
+        ${m.pendiente
+    ? `<button type="button" class="btn compact primary" data-xmes="${m.mes}" data-pagar="1">${ico('check')}Cobradas</button>`
+    : `<button type="button" class="link" data-xmes="${m.mes}" data-pagar="0">Deshacer</button>`}
+      </div>
+      <ul class="xdias">${m.dias.map((d) => `<li><label class="check"><input type="checkbox" data-xdia="${esc(d.id)}" ${d.pagada ? 'checked' : ''}>
+        <span><b>${parseFecha(d.fecha).toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric' }).replace('.', '')}</b> · ${fmtMin(d.extra)}${d.notas ? ` <small>${esc(d.notas)}</small>` : ''}</span></label></li>`).join('')}</ul>
+    </section>`;
+    const pendientes = meses.filter((m) => m.pendiente);
+    const cobrados = meses.filter((m) => !m.pendiente);
+    const abierto = $('#x-cobrados')?.open;
+    sheet.innerHTML = `<div class="sheet-form" id="f-extras">
+      <div class="grabber" aria-hidden="true"></div>
+      <div class="sheet-head"><h3 id="sheet-title">Horas extra</h3><button type="button" class="link" data-close>Cerrar</button></div>
+      <div class="result">
+        <span class="r ${pend ? 'extra' : 'dim'}"><small>Sin cobrar</small><b>${fmtMin(pend)}</b></span>
+        <span class="r ${cob ? 'paid' : 'dim'}"><small>Cobradas</small><b>${fmtMin(cob)}</b></span>
+      </div>
+      <p class="help flush">Marca cada día cuando te lo paguen, o el mes entero con «Cobradas».</p>
+      ${pendientes.length ? pendientes.map(bloque).join('') : `<p class="empty-line">${meses.length ? 'No te deben ninguna hora extra.' : 'Todavía no has hecho horas extra.'}</p>`}
+      ${cobrados.length ? `<details id="x-cobrados" ${abierto ? 'open' : ''}><summary>Meses ya cobrados (${cobrados.length})</summary>${cobrados.map(bloque).join('')}</details>` : ''}
+    </div>`;
+  };
+  const marcar = (filtro, pagada) => {
+    state.registros = state.registros.map((r) => (r.kind === 'jornada' && filtro(r) ? { ...r, extraPagada: pagada } : r));
+    const y = sheet.scrollTop;
+    persistir();
+    pintar();
+    sheet.scrollTop = y;
+  };
+  sheet.onclick = (e) => {
+    const b = e.target.closest('[data-xmes]');
+    if (b) marcar((r) => r.fecha.startsWith(b.dataset.xmes) && calcularJornada(r, S()).extra > 0, b.dataset.pagar === '1');
+  };
+  sheet.onchange = (e) => {
+    const id = e.target.dataset?.xdia;
+    if (id) marcar((r) => r.id === id, e.target.checked);
+  };
+  pintar();
+  abrirHoja();
+}
+
 /* ---------- Importar el Excel ---------- */
 
 const fechaLarga = (iso) => parseFecha(iso).toLocaleDateString('es-ES', { day: 'numeric', month: 'long', year: 'numeric' });
@@ -697,6 +823,7 @@ function usarPerfil(id) {
   mes = mesISO();
   semana = lunesDe(fechaISO());
   render();
+  nube.activar(id, ganchosNube);
   toast(`Perfil «${perfilActivo().nombre}»`);
 }
 
@@ -717,6 +844,7 @@ function borrarPerfil(id) {
   if (!confirm(`¿Borrar el perfil «${p.nombre}» con sus ${plural(n, 'registro', 'registros')}? No se puede deshacer.`)) return;
   perfiles.lista = perfiles.lista.filter((x) => x.id !== id);
   borrarDatosPerfil(id);
+  nube.olvidar(id);
   if (perfiles.activo === id) return usarPerfil(perfiles.lista[0].id);
   guardarPerfiles(perfiles);
   render();
@@ -728,9 +856,10 @@ function abrirHoja() {
   document.body.classList.add('modal');
 }
 sheet.addEventListener('close', () => {
+  sheet.onclick = sheet.onchange = null;
   document.body.classList.remove('modal');
   const t = $('#toast');
-  if (t.parentElement !== document.body) document.body.append(t);
+  if (t && t.parentElement !== document.body) document.body.append(t);
 });
 sheet.addEventListener('click', (e) => {
   if (e.target === sheet || e.target.closest('[data-close]')) sheet.close();
@@ -741,6 +870,151 @@ sheet.addEventListener('click', (e) => {
     persistir('Registro eliminado');
   }
 });
+
+/* ---------- Nube ---------- */
+
+/** Lo que el módulo de la nube necesita de la app. */
+const ganchosNube = {
+  obtener: () => state,
+  aplicar(nuevo) {
+    // Cambios que llegan de otro dispositivo: se guardan sin volver a subirlos.
+    state = normalizar(nuevo);
+    guardar(state, perfiles.activo);
+    render();
+  },
+  elegir: elegirNube,
+  avisar: (t) => toast(t),
+};
+
+function hace(ms) {
+  if (!ms) return '';
+  const min = Math.round((Date.now() - ms) / 60000);
+  if (min < 1) return 'ahora mismo';
+  if (min < 60) return `hace ${min} min`;
+  const d = new Date(ms);
+  const hora = d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+  return fechaISO(d) === fechaISO() ? `hoy a las ${hora}` : `${d.toLocaleDateString('es-ES', { day: 'numeric', month: 'short' })} a las ${hora}`;
+}
+
+function contenidoNube() {
+  const e = nube.getEstado();
+  const deQuien = perfiles.lista.length > 1 ? ` Cada perfil puede tener su propia cuenta; esta es la de «${esc(perfilActivo().nombre)}».` : '';
+  if (e.fase === 'fuera' || e.fase === 'off') {
+    return `<p class="help">Guarda tus horas en internet para verlas en el iPhone y en el ordenador a la vez, y no perderlas si cambias de móvil. Cada cuenta solo ve sus propias horas.${deQuien}</p>
+      <div class="actions"><button type="button" class="btn primary" data-action="nube-entrar">${ico('cloud')}Entrar o crear cuenta</button></div>`;
+  }
+  const pend = e.pendientes;
+  const [cls, linea] = {
+    conectando: ['', 'Conectando…'],
+    sincronizando: ['', 'Sincronizando…'],
+    listo: pend ? ['', `${plural(pend, 'cambio', 'cambios')} por subir`] : ['ok', `Todo guardado en la nube · ${hace(e.ultima)}`],
+    sinred: ['', `Sin conexión.${pend ? ` ${plural(pend, 'cambio se subirá', 'cambios se subirán')} cuando vuelva la cobertura.` : ''}`],
+    error: ['mal', e.error || 'No se ha podido sincronizar.'],
+  }[e.fase] || ['', ''];
+  return `<div class="group">
+      <div class="nube-cuenta">
+        <span class="nube-ico ${cls}">${ico('cloud')}</span>
+        <span class="nube-txt"><b>${esc(e.email || 'Tu cuenta')}</b><span class="nube-estado ${cls}" role="status">${linea}</span></span>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn" data-action="nube-sync" ${['conectando', 'sincronizando'].includes(e.fase) ? 'disabled' : ''}>Sincronizar ahora</button>
+        <button type="button" class="btn" data-action="nube-salir">Cerrar sesión</button>
+      </div>
+    </div>`;
+}
+
+function abrirCuenta() {
+  sheet.innerHTML = `<form method="dialog" class="sheet-form" id="f-nube" novalidate>
+    <div class="grabber" aria-hidden="true"></div>
+    <div class="sheet-head"><h3 id="sheet-title">Tu cuenta</h3><button type="button" class="link" data-close>Cancelar</button></div>
+    <p class="help flush">Entra con la misma cuenta en el iPhone y en el ordenador y verás las mismas horas en los dos. Si es la primera vez, pulsa «Crear cuenta».</p>
+    <label for="n-email">Email<input id="n-email" type="email" name="email" autocomplete="username" autocapitalize="off" spellcheck="false" inputmode="email" required></label>
+    <label for="n-clave">Contraseña<input id="n-clave" type="password" name="clave" autocomplete="current-password" minlength="6" required>
+      <small>Mínimo 6 caracteres.</small></label>
+    <label class="check" for="n-ver"><input id="n-ver" type="checkbox"><span>Mostrar la contraseña</span></label>
+    <p class="nube-error" id="n-error" role="alert"></p>
+    <div class="sheet-actions">
+      <button class="btn" value="crear">Crear cuenta</button>
+      <button class="btn primary" value="entrar">Entrar</button>
+    </div>
+    <p class="center"><button type="button" class="link" id="n-olvido">He olvidado la contraseña</button></p>
+  </form>`;
+  const f = $('#f-nube');
+  const error = (t) => ($('#n-error', f).textContent = t || '');
+  $('#n-ver', f).addEventListener('change', (e) => (f.clave.type = e.target.checked ? 'text' : 'password'));
+  $('#n-olvido', f).addEventListener('click', async () => {
+    if (!f.email.value.trim()) return error('Escribe tu email arriba y vuelve a pulsar.');
+    try {
+      await nube.recordarClave(f.email.value);
+      error('');
+      toast('Te hemos enviado un email para cambiar la contraseña. Mira también en spam.');
+    } catch (e) {
+      error(nube.mensajeError(e));
+    }
+  });
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const accion = e.submitter?.value;
+    if (accion !== 'crear' && accion !== 'entrar') return;
+    if (!f.email.value.trim()) return error('Escribe tu email.');
+    if (f.clave.value.length < 6) return error('La contraseña tiene que tener al menos 6 caracteres.');
+    const botones = $$('.sheet-actions .btn', f);
+    botones.forEach((b) => (b.disabled = true));
+    e.submitter.textContent = accion === 'crear' ? 'Creando…' : 'Entrando…';
+    error('');
+    try {
+      await nube.entrar(f.email.value, f.clave.value, accion === 'crear');
+      if (sheet.open && $('#f-nube', sheet)) sheet.close();
+    } catch (err) {
+      error(nube.mensajeError(err));
+      botones.forEach((b) => (b.disabled = false));
+      e.submitter.textContent = accion === 'crear' ? 'Crear cuenta' : 'Entrar';
+    }
+  });
+  abrirHoja();
+  f.email.focus();
+}
+
+/** Primera vez en una cuenta que ya tiene horas, desde un dispositivo que también tiene: se pregunta qué hacer. */
+function elegirNube({ aqui, nube: enNube, email }) {
+  return new Promise((resolver) => {
+    // Si sigue abierta la hoja de entrar, primero se cierra (el evento 'close' llega después).
+    if (sheet.open) {
+      sheet.addEventListener('close', () => setTimeout(() => elegirNube({ aqui, nube: enNube, email }).then(resolver)), { once: true });
+      sheet.close();
+      return;
+    }
+    sheet.innerHTML = `<form method="dialog" class="sheet-form" id="f-elegir">
+      <div class="grabber" aria-hidden="true"></div>
+      <div class="sheet-head"><h3 id="sheet-title">Ya tienes horas en la nube</h3></div>
+      <p class="help flush">La cuenta <b>${esc(email)}</b> tiene <b>${plural(enNube, 'registro', 'registros')}</b>, y este dispositivo <b>${plural(aqui, 'registro', 'registros')}</b>.</p>
+      <div class="opciones">
+        <button class="opcion" value="nube"><b>Usar los de la nube</b><span>Lo normal si ya usabas la app en otro dispositivo. Lo que hay aquí se sustituye por lo de la nube.</span></button>
+        <button class="opcion" value="juntar"><b>Juntar los dos</b><span>Se añade a la nube lo que solo esté en este dispositivo. Los días repetidos no se duplican.</span></button>
+      </div>
+      <div class="sheet-actions"><button class="btn" value="cancelar">Cancelar y cerrar sesión</button></div>
+    </form>`;
+    let opcion = null;
+    $('#f-elegir').addEventListener('submit', (e) => (opcion = ['nube', 'juntar'].includes(e.submitter?.value) ? e.submitter.value : null));
+    sheet.addEventListener('close', () => resolver(opcion), { once: true });
+    abrirHoja();
+  });
+}
+
+async function salirNube() {
+  const n = nube.getEstado().pendientes;
+  const aviso = n
+    ? `Hay ${plural(n, 'cambio que aún no se ha subido', 'cambios que aún no se han subido')} a la nube. Si cierras sesión, se quedarán solo en este dispositivo. ¿Cerrar sesión?`
+    : '¿Cerrar sesión? Tus horas se quedan en este dispositivo, pero dejarán de copiarse a la nube.';
+  if (!confirm(aviso)) return;
+  try {
+    await nube.salir();
+    render();
+    toast('Sesión cerrada');
+  } catch (e) {
+    toast(nube.mensajeError(e), true);
+  }
+}
 
 /* ---------- Eventos ---------- */
 
@@ -786,7 +1060,15 @@ app.addEventListener('click', (e) => {
     case 'nueva-jornada': return abrirJornada();
     case 'nuevo-libre': return abrirLibre();
     case 'nuevo-ajuste': return abrirAjuste();
+    case 'extras': return abrirExtras();
     case 'nuevo-perfil': return nuevoPerfil();
+    case 'nube-entrar': return abrirCuenta();
+    case 'nube-sync': return nube.sincronizar().then(() => {
+      const e = nube.getEstado();
+      if (e.fase === 'listo') toast('Sincronizado');
+      else if (e.error) toast(e.error, true);
+    });
+    case 'nube-salir': return salirNube();
     case 'usar-perfil': return usarPerfil(a.dataset.id);
     case 'borrar-perfil': return borrarPerfil(a.dataset.id);
     case 'csv': return descargar(`jornadas-${a.dataset.prefijo}.csv`, aCSV(state.registros, S(), a.dataset.prefijo), 'text/csv;charset=utf-8');
@@ -803,7 +1085,7 @@ app.addEventListener('click', (e) => {
       return;
     }
     case 'borrar-todo':
-      if (confirm(`Se borrarán todas las jornadas y ajustes ${perfiles.lista.length > 1 ? `del perfil «${perfilActivo().nombre}»` : 'de este dispositivo'}. ¿Seguro?`) && confirm('No se puede deshacer. ¿Has exportado una copia?')) {
+      if (confirm(`Se borrarán todas las jornadas y ajustes ${perfiles.lista.length > 1 ? `del perfil «${perfilActivo().nombre}»` : 'de este dispositivo'}${nube.vinculado(perfiles.activo) ? ', también de la nube y de tus otros dispositivos' : ''}. ¿Seguro?`) && confirm('No se puede deshacer. ¿Has exportado una copia?')) {
         state = normalizar();
         persistir('Datos borrados');
       }
@@ -817,7 +1099,7 @@ app.addEventListener('change', (e) => {
     el.files[0].text().then((txt) => {
       try {
         const d = normalizar(JSON.parse(txt));
-        if (confirm(`La copia tiene ${plural(d.registros.length, 'registro', 'registros')}. ¿Reemplazar los datos de este dispositivo?`)) {
+        if (confirm(`La copia tiene ${plural(d.registros.length, 'registro', 'registros')}. ¿Reemplazar los datos de este dispositivo${nube.vinculado(perfiles.activo) ? ' y de la nube' : ''}?`)) {
           state = d;
           persistir('Copia importada');
         }
@@ -860,6 +1142,11 @@ app.addEventListener('change', (e) => {
 
 render();
 pedirPersistencia();
+nube.onCambio(() => {
+  const sec = $('#nube-sec');
+  if (sec) sec.innerHTML = contenidoNube();
+});
+nube.activar(perfiles.activo, ganchosNube);
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
   const sw = navigator.serviceWorker;
   const yaControlada = !!sw.controller;
