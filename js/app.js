@@ -3,11 +3,10 @@ import {
   nuevoId, toMin, fromMin, aCSV, minutosTrabajados, parteSemanal, lunesDe, moverDia, extrasPorMes,
 } from './logic.js';
 import { cargar, guardar, normalizar, pedirPersistencia, cargarPerfiles, guardarPerfiles, borrarDatosPerfil } from './store.js';
-import { leerXlsx, interpretarLibro } from './importar.js';
 import * as nube from './nube.js';
 
 /** Sube este número junto con CACHE en sw.js: se ve al final de Ajustes para saber qué versión hay instalada. */
-const VERSION = 7;
+const VERSION = 8;
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -78,10 +77,11 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', aplicarA
 
 /* ---------- Guardado y avisos ---------- */
 function persistir(msg) {
-  const antes = cargar(perfiles.activo); // para saber qué ha cambiado y subirlo a la nube
+  // Releer lo guardado cuesta (son cientos de registros): solo hace falta para saber qué subir a la nube.
+  const antes = nube.vinculado(perfiles.activo) ? cargar(perfiles.activo) : null;
   if (!guardar(state, perfiles.activo)) toast('No se ha podido guardar. Exporta una copia desde Ajustes.', true);
   else {
-    nube.cambiosLocales(antes, state);
+    if (antes) nube.cambiosLocales(antes, state);
     if (msg) toast(msg);
   }
   render();
@@ -127,7 +127,7 @@ function filaRegistro(r) {
       <span class="row-body">
         <span class="row-title">Día libre</span>
         <span class="row-meta">${esc(r.notas || `Descontado de tus horas acumuladas · ${mesCorto}`)}</span>
-        <span class="chips"><span class="chip neg">−${fmtMin((Number(r.horas) || 0) * 60)} acumuladas</span></span>
+        <span class="chips"><span class="chip neg">${fmtMin((Number(r.horas) || 0) * 60)} compensadas</span></span>
       </span>
     </button></li>`;
   }
@@ -446,18 +446,22 @@ function render() {
 }
 
 /** Coloca la "lente" de cristal sobre la pestaña activa (se desliza gracias a la transición CSS). */
-function moverLente() {
+let lenteEn = null;
+function moverLente(forzar) {
   const nav = $('.nav');
   const b = $('.nav button.on');
   const lente = $('.nav-lens');
   if (!b || !lente) return;
+  // Medir obliga al navegador a calcular toda la página: solo se hace si la lente tiene que moverse.
+  if (forzar !== true && lenteEn === b) return;
+  lenteEn = b;
   lente.style.width = `${b.offsetWidth}px`;
   lente.style.height = `${b.offsetHeight}px`;
   lente.style.transform = `translate(${b.offsetLeft}px, ${b.offsetTop}px)`;
   if (!nav.classList.contains('ready')) requestAnimationFrame(() => requestAnimationFrame(() => nav.classList.add('ready')));
 }
-addEventListener('resize', moverLente);
-document.fonts?.ready.then(moverLente);
+addEventListener('resize', () => moverLente(true));
+document.fonts?.ready.then(() => moverLente(true));
 
 function irA(t) {
   tab = t;
@@ -760,7 +764,10 @@ const fechaLarga = (iso) => parseFecha(iso).toLocaleDateString('es-ES', { day: '
 async function importarExcel(archivo) {
   let hojas;
   let previa;
+  let interpretarLibro;
   try {
+    let leerXlsx;
+    ({ leerXlsx, interpretarLibro } = await import('./importar.js'));
     hojas = await leerXlsx(await archivo.arrayBuffer());
     previa = interpretarLibro(hojas, S());
   } catch (e) {
@@ -1139,6 +1146,9 @@ app.addEventListener('change', (e) => {
 });
 
 /* ---------- Arranque ---------- */
+
+// En el iPhone, sin esto los botones no reaccionan al dedo (:active) y la app parece que tarda en responder.
+document.addEventListener('touchstart', () => {}, { passive: true });
 
 render();
 pedirPersistencia();
