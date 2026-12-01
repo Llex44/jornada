@@ -15,9 +15,42 @@ export function normalizar(d = {}) {
   };
 }
 
-export function cargar() {
+/* ---------- Perfiles ----------
+ * Cada perfil guarda sus jornadas y ajustes por separado. El perfil "principal" usa la clave
+ * de siempre (KEY), así los datos de antes de que existieran los perfiles siguen donde estaban.
+ */
+const KEY_PERFILES = 'controlador-jornada:perfiles';
+const claveDe = (id) => (id === 'principal' ? KEY : `${KEY}:${id}`);
+
+export function cargarPerfiles() {
   try {
-    const raw = localStorage.getItem(KEY);
+    const p = JSON.parse(localStorage.getItem(KEY_PERFILES) || 'null');
+    if (p && Array.isArray(p.lista) && p.lista.length) {
+      if (!p.lista.some((x) => x.id === p.activo)) p.activo = p.lista[0].id;
+      return p;
+    }
+  } catch {}
+  return { activo: 'principal', lista: [{ id: 'principal', nombre: 'Principal' }] };
+}
+
+export function guardarPerfiles(p) {
+  try {
+    localStorage.setItem(KEY_PERFILES, JSON.stringify(p));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function borrarDatosPerfil(id) {
+  try {
+    localStorage.removeItem(claveDe(id));
+  } catch {}
+}
+
+export function cargar(perfil = cargarPerfiles().activo) {
+  try {
+    const raw = localStorage.getItem(claveDe(perfil));
     if (raw) return normalizar(JSON.parse(raw));
   } catch (e) {
     console.warn('No se pudieron leer los datos', e);
@@ -25,9 +58,9 @@ export function cargar() {
   return normalizar();
 }
 
-export function guardar(state) {
+export function guardar(state, perfil = cargarPerfiles().activo) {
   try {
-    localStorage.setItem(KEY, JSON.stringify(state));
+    localStorage.setItem(claveDe(perfil), JSON.stringify(state));
     return true;
   } catch (e) {
     console.warn('No se pudieron guardar los datos', e);

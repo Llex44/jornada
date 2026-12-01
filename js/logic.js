@@ -50,6 +50,8 @@ export function calcularJornada(j, settings = DEFAULT_SETTINGS) {
   let extra = Math.max(0, trabajadas - previstas);
   const f = Number(settings.fraccionExtraMin) || 0;
   if (f > 0) extra = Math.floor(extra / f) * f;
+  // Si se ha escrito a mano cuántas extra se apuntaron ese día (o viene del Excel), manda eso.
+  if (j.extraManual != null && j.extraManual !== '') extra = Math.max(0, Math.round(Number(j.extraManual) * 60) || 0);
 
   let acumulada = acumulaMax;
   if (settings.prorratearJornadaCorta) {
@@ -68,6 +70,11 @@ export function resumenBolsa(registros, settings = DEFAULT_SETTINGS) {
   for (const r of registros) {
     if (r.kind === 'jornada') acumulado += calcularJornada(r, settings).acumulada;
     else if (r.kind === 'libre') usado += Math.round((Number(r.horas) || 0) * 60);
+    else if (r.kind === 'ajuste') {
+      const h = Math.round((Number(r.horas) || 0) * 60);
+      if (h >= 0) acumulado += h;
+      else usado -= h;
+    }
   }
   const saldo = Math.round((Number(settings.saldoInicial) || 0) * 60) + acumulado - usado;
   const dia = Math.max(1, Math.round((Number(settings.horasDiaLibre) || 8) * 60));
@@ -86,6 +93,12 @@ export function resumenPeriodo(registros, settings, prefijo) {
     if (r.kind === 'libre') {
       tot.librado += Math.round((Number(r.horas) || 0) * 60);
       tot.diasLibres += 1;
+      continue;
+    }
+    if (r.kind === 'ajuste') {
+      const h = Math.round((Number(r.horas) || 0) * 60);
+      if (h >= 0) tot.acumulada += h;
+      else tot.librado -= h;
       continue;
     }
     if (r.kind !== 'jornada') continue;
@@ -161,7 +174,10 @@ export function aCSV(registros, settings, prefijo) {
   const tipos = new Map(settings.tipos.map((t) => [t.id, t.nombre]));
   const lista = registros.filter((r) => r.fecha?.startsWith(prefijo)).sort((a, b) => a.fecha.localeCompare(b.fecha));
   for (const r of lista) {
-    if (r.kind === 'libre') {
+    if (r.kind === 'ajuste') {
+      const h = (Number(r.horas) || 0) * 60;
+      filas.push([r.fecha, r.titulo || 'Ajuste', '', '', '', '', '', '', '', '', h > 0 ? minADecimal(h) : '', h < 0 ? minADecimal(-h) : '', r.notas || '']);
+    } else if (r.kind === 'libre') {
       filas.push([r.fecha, 'Día libre', '', '', '', '', '', '', '', '', '', minADecimal((Number(r.horas) || 0) * 60), r.notas || '']);
     } else {
       const c = calcularJornada(r, settings);
@@ -177,4 +193,56 @@ export function aCSV(registros, settings, prefijo) {
     return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   return '﻿' + filas.map((f) => f.map(celda).join(';')).join('\r\n');
+}
+
+/* ---------- Parte semanal (la hoja de la productora) ---------- */
+
+export function moverDia(fecha, delta) {
+  const [y, m, d] = fecha.split('-').map(Number);
+  return fechaISO(new Date(y, m - 1, d + delta));
+}
+
+/** Lunes de la semana a la que pertenece una fecha. */
+export function lunesDe(fecha) {
+  const [y, m, d] = fecha.split('-').map(Number);
+  const dow = (new Date(y, m - 1, d).getDay() + 6) % 7;
+  return moverDia(fecha, -dow);
+}
+
+/**
+ * Los 7 días de una semana con las columnas de la plantilla, en minutos:
+ * realizadas, citadas, compensadas (negativas), acumuladas y extras.
+ */
+export function parteSemanal(registros, settings, lunes) {
+  const dias = [];
+  const tot = { compensadas: 0, acumuladas: 0, extras: 0 };
+  for (let i = 0; i < 7; i++) {
+    const fecha = moverDia(lunes, i);
+    const delDia = registros.filter((r) => r.fecha === fecha);
+    const j = delDia.find((r) => r.kind === 'jornada');
+    const fila = { fecha, texto: '', inicio: '', fin: '', comidaMin: null, realizadas: null, citadas: null, compensadas: 0, acumuladas: 0, extras: 0, notas: '' };
+    for (const r of delDia) {
+      let h = 0;
+      if (r.kind === 'jornada') {
+        const c = calcularJornada(r, settings);
+        h = c.acumulada;
+        fila.extras += c.extra;
+        if (r === j) Object.assign(fila, { inicio: r.inicio, fin: r.fin, comidaMin: Number(r.comidaMin) || 0, realizadas: c.trabajadas, citadas: c.previstas });
+      } else if (r.kind === 'libre') {
+        h = -Math.round((Number(r.horas) || 0) * 60);
+        if (!j) fila.texto = 'Libranza';
+      } else if (r.kind === 'ajuste') {
+        h = Math.round((Number(r.horas) || 0) * 60);
+        if (!j && !fila.texto) fila.texto = r.titulo || 'Ajuste';
+      } else continue;
+      if (h >= 0) fila.acumuladas += h;
+      else fila.compensadas += h;
+      if (r.notas) fila.notas = fila.notas ? `${fila.notas} · ${r.notas}` : r.notas;
+    }
+    tot.compensadas += fila.compensadas;
+    tot.acumuladas += fila.acumuladas;
+    tot.extras += fila.extras;
+    dias.push(fila);
+  }
+  return { dias, ...tot, neto: tot.acumuladas + tot.compensadas };
 }

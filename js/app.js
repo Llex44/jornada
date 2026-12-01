@@ -1,24 +1,34 @@
 import {
   calcularJornada, resumenBolsa, resumenPeriodo, extraPendienteTotal, fmtMin, fechaISO, mesISO, moverMes,
-  nuevoId, toMin, fromMin, aCSV, minutosTrabajados,
+  nuevoId, toMin, fromMin, aCSV, minutosTrabajados, parteSemanal, lunesDe, moverDia,
 } from './logic.js';
-import { cargar, guardar, normalizar, pedirPersistencia } from './store.js';
+import { cargar, guardar, normalizar, pedirPersistencia, cargarPerfiles, guardarPerfiles, borrarDatosPerfil } from './store.js';
+import { leerXlsx, interpretarLibro } from './importar.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const app = $('#app');
 const sheet = $('#sheet');
 
-let state = cargar();
+let perfiles = cargarPerfiles();
+let state = cargar(perfiles.activo);
 let tab = 'inicio';
 let mes = mesISO();
-let modoResumen = 'mes'; // 'mes' | 'año'
+let semana = lunesDe(fechaISO());
+let modoResumen = 'mes'; // 'semana' | 'mes' | 'año'
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const S = () => state.settings;
 const tipoIdx = (id) => S().tipos.findIndex((t) => t.id === id);
 const tipoDe = (id) => S().tipos.find((t) => t.id === id);
 const plural = (n, uno, varios) => `${n} ${n === 1 ? uno : varios}`;
+const perfilActivo = () => perfiles.lista.find((p) => p.id === perfiles.activo) || perfiles.lista[0];
+/** Horas como en la hoja de la productora: 540 → "9,0", 810 → "13,5", −480 → "−8,0" */
+const h1 = (min) => {
+  const v = Math.round((Math.abs(min) / 60) * 100) / 100;
+  return (min < 0 ? '−' : '') + (Number.isInteger(v * 10) ? v.toFixed(1) : v.toFixed(2)).replace('.', ',');
+};
+const horaCorta = (hhmm) => String(hhmm || '').replace(/^0/, '');
 /** 450 → "7,5" */
 const dec = (min) => (Math.round((min / 60) * 10) / 10).toString().replace('.', ',');
 
@@ -28,6 +38,7 @@ const ICON = {
   prev: '<path d="M14.5 6 8.5 12l6 6"/>',
   next: '<path d="m9.5 6 6 6-6 6"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  user: '<circle cx="12" cy="8.5" r="3.75"/><path d="M4.5 20c.8-3.6 3.7-5.5 7.5-5.5s6.7 1.9 7.5 5.5"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/>',
   down: '<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 20h14"/>',
   up: '<path d="M12 15V4M7.5 8.5 12 4l4.5 4.5M5 20h14"/>',
@@ -61,7 +72,7 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', aplicarA
 
 /* ---------- Guardado y avisos ---------- */
 function persistir(msg) {
-  if (!guardar(state)) toast('No se ha podido guardar. Exporta una copia desde Ajustes.', true);
+  if (!guardar(state, perfiles.activo)) toast('No se ha podido guardar. Exporta una copia desde Ajustes.', true);
   else if (msg) toast(msg);
   render();
 }
@@ -84,7 +95,7 @@ const ordenados = () => [...state.registros].sort((a, b) => b.fecha.localeCompar
 
 function tile(r) {
   const d = parseFecha(r.fecha);
-  const color = r.kind === 'libre' ? 'var(--t-libre)' : `var(--t${Math.max(0, tipoIdx(r.tipoId)) % 5})`;
+  const color = r.kind === 'ajuste' ? 'var(--fg-2)' : r.kind === 'libre' ? 'var(--t-libre)' : `var(--t${Math.max(0, tipoIdx(r.tipoId)) % 5})`;
   return `<span class="tile" style="--tile:${color}">
     <span class="tile-d">${d.getDate()}</span>
     <span class="tile-w">${d.toLocaleDateString('es-ES', { weekday: 'short' }).replace('.', '')}</span>
@@ -103,6 +114,17 @@ function filaRegistro(r) {
       </span>
     </button></li>`;
   }
+  if (r.kind === 'ajuste') {
+    const h = (Number(r.horas) || 0) * 60;
+    return `<li><button type="button" class="row" data-edit="${r.id}">
+      ${tile(r)}
+      <span class="row-body">
+        <span class="row-title">${esc(r.titulo || 'Ajuste de horas')}</span>
+        ${r.notas ? `<span class="row-meta">${esc(r.notas)}</span>` : ''}
+        ${h ? `<span class="chips"><span class="chip ${h > 0 ? 'good' : 'neg'}">${h > 0 ? '+' : ''}${fmtMin(h)} acumuladas</span></span>` : ''}
+      </span>
+    </button></li>`;
+  }
   const c = calcularJornada(r, S());
   const nombreTipo = tipoDe(r.tipoId)?.nombre || r.tipoNombre || 'Jornada';
   return `<li><button type="button" class="row" data-edit="${r.id}">
@@ -110,8 +132,10 @@ function filaRegistro(r) {
     <span class="row-body">
       <span class="row-title">${esc(r.proyecto || 'Sin proyecto')}</span>
       <span class="row-meta">${esc(nombreTipo)} · ${esc(r.inicio)}–${esc(r.fin)} · ${fmtMin(c.trabajadas)}</span>
+      ${r.notas ? `<span class="row-meta">${esc(r.notas)}</span>` : ''}
       <span class="chips">
-        ${c.acumulada ? `<span class="chip good">+${fmtMin(c.acumulada)} acumulada${c.acumulada > 60 ? 's' : ''}</span>` : ''}
+        ${c.acumulada > 0 ? `<span class="chip good">+${fmtMin(c.acumulada)} acumulada${c.acumulada > 60 ? 's' : ''}</span>` : ''}
+        ${c.acumulada < 0 ? `<span class="chip neg">${fmtMin(c.acumulada)} acumuladas</span>` : ''}
         ${c.extra ? `<span class="chip extra">+${fmtMin(c.extra)} extra${r.extraPagada ? ` ${ico('check')}` : ''}</span>` : ''}
         ${c.deficit ? `<span class="chip">${fmtMin(c.deficit)} menos</span>` : ''}
       </span>
@@ -171,6 +195,7 @@ function vInicio() {
     <button type="button" class="btn primary" data-action="nueva-jornada">${ico('plus')}Añadir jornada</button>
     <button type="button" class="btn" data-action="nuevo-libre">${ico('sun')}Librar un día</button>
   </div>
+  <p class="center tight"><button type="button" class="link" data-action="nuevo-ajuste">Apuntar festivo, vacaciones o un ajuste de horas</button></p>
 
   <section class="stats" aria-label="Este mes">
     ${stat('Jornadas este mes', rm.dias)}
@@ -199,7 +224,54 @@ function vRegistro() {
   ${lista(regs, `No hay registros en ${fmtMes(mes).toLowerCase()}.`)}`;
 }
 
+function fmtSemana(lunes) {
+  const a = parseFecha(lunes);
+  const b = parseFecha(moverDia(lunes, 6));
+  const dm = (d, conMes) => d.toLocaleDateString('es-ES', conMes ? { day: 'numeric', month: 'short' } : { day: 'numeric' }).replace('.', '');
+  return `${dm(a, a.getMonth() !== b.getMonth())} – ${dm(b, true)} ${b.getFullYear()}`;
+}
+
+const barraPeriodo = () => `<div class="chip-bar" role="group" aria-label="Periodo">
+    ${[['semana', 'Semana'], ['mes', 'Mes'], ['año', 'Año']].map(([v, n]) => `<button type="button" class="chip-btn ${modoResumen === v ? 'on' : ''}" data-modo="${v}" aria-pressed="${modoResumen === v}">${n}</button>`).join('')}
+  </div>`;
+
+/** La semana con las mismas columnas que la hoja de la productora, para copiarla tal cual. */
+function vSemana() {
+  const p = parteSemanal(state.registros, S(), semana);
+  const hoy = fechaISO();
+  const vacio = '<td class="dim">·</td>';
+  const filas = p.dias.map((d) => {
+    const f = parseFecha(d.fecha);
+    const dia = `<th scope="row"><span class="p-dow">${f.toLocaleDateString('es-ES', { weekday: 'short' }).replace('.', '')}</span> ${f.getDate()}/${f.getMonth() + 1}</th>`;
+    const saldo = `${d.compensadas ? `<td class="neg">${h1(d.compensadas)}</td>` : vacio}${d.acumuladas ? `<td class="good">${h1(d.acumuladas)}</td>` : vacio}${d.extras ? `<td class="extra">${h1(d.extras)}</td>` : vacio}`;
+    if (d.realizadas == null) {
+      return `<tr class="${d.fecha === hoy ? 'hoy' : ''}">${dia}<td colspan="5" class="p-texto">${esc(d.texto)}</td>${saldo}</tr>`;
+    }
+    return `<tr class="${d.fecha === hoy ? 'hoy' : ''}">${dia}<td>${esc(horaCorta(d.inicio))}</td><td>${esc(horaCorta(d.fin))}</td><td>${h1(d.comidaMin)}</td><td>${h1(d.realizadas)}</td><td>${h1(d.citadas)}</td>${saldo}</tr>`;
+  }).join('');
+  const notas = p.dias.filter((d) => d.notas).map((d) => `<li><b>${parseFecha(d.fecha).getDate()}/${parseFecha(d.fecha).getMonth() + 1}</b> ${esc(d.notas)}</li>`).join('');
+  const hay = p.dias.some((d) => d.realizadas != null || d.texto || d.compensadas || d.acumuladas);
+
+  return `
+  <h1 class="page-title">Resumen</h1>
+  ${barraPeriodo()}
+  ${selectorMes(fmtSemana(semana))}
+  <p class="help flush">Las mismas columnas que la hoja semanal de producción, para copiarla sin hacer cuentas.</p>
+  <div class="parte-wrap" tabindex="0" role="region" aria-label="Parte semanal">
+    <table class="parte">
+      <thead><tr><th scope="col">Fecha</th><th scope="col">Inicio</th><th scope="col">Fin</th><th scope="col">Comida</th><th scope="col">Realiz.</th><th scope="col">Citadas</th><th scope="col">Compens.</th><th scope="col">Acumul.</th><th scope="col">Extras</th></tr></thead>
+      <tbody>${filas}</tbody>
+    </table>
+  </div>
+  ${hay ? `<div class="result total">
+    <span class="r ${p.neto < 0 ? 'neg' : 'good'}"><small>Total horas (acumuladas menos compensadas)</small><b>${h1(p.neto)}</b></span>
+    <span class="r ${p.extras ? 'extra' : 'dim'}"><small>Horas extras</small><b>${h1(p.extras)}</b></span>
+  </div>` : '<p class="empty-line">No hay nada apuntado esta semana.</p>'}
+  ${notas ? `<div class="sec-head"><h2>Observaciones</h2></div><ul class="obs">${notas}</ul>` : ''}`;
+}
+
 function vResumen() {
+  if (modoResumen === 'semana') return vSemana();
   const prefijo = modoResumen === 'mes' ? mes : mes.slice(0, 4);
   const label = modoResumen === 'mes' ? fmtMes(mes) : mes.slice(0, 4);
   const r = resumenPeriodo(state.registros, S(), prefijo);
@@ -215,10 +287,7 @@ function vResumen() {
 
   return `
   <h1 class="page-title">Resumen</h1>
-  <div class="chip-bar" role="group" aria-label="Periodo">
-    <button type="button" class="chip-btn ${modoResumen === 'mes' ? 'on' : ''}" data-modo="mes" aria-pressed="${modoResumen === 'mes'}">Por mes</button>
-    <button type="button" class="chip-btn ${modoResumen === 'año' ? 'on' : ''}" data-modo="año" aria-pressed="${modoResumen === 'año'}">Por año</button>
-  </div>
+  ${barraPeriodo()}
   ${selectorMes(label)}
   <section class="stats six" aria-label="Totales">
     ${stat('Jornadas', r.dias)}
@@ -257,8 +326,20 @@ function vAjustes() {
       </div>
     </div>`).join('');
 
+  const listaPerfiles = perfiles.lista.map((p) => `
+    <div class="perfil ${p.id === perfiles.activo ? 'on' : ''}">
+      <input class="tipo-nombre" value="${esc(p.nombre)}" data-perfil-nombre="${esc(p.id)}" aria-label="Nombre del perfil">
+      ${p.id === perfiles.activo ? `<span class="chip good">${ico('check')}En uso</span>` : `<button type="button" class="btn compact" data-action="usar-perfil" data-id="${esc(p.id)}">Usar</button>`}
+      ${perfiles.lista.length > 1 ? `<button type="button" class="link danger" data-action="borrar-perfil" data-id="${esc(p.id)}">Borrar</button>` : ''}
+    </div>`).join('');
+
   return `
   <h1 class="page-title">Ajustes</h1>
+
+  <h2>Perfiles</h2>
+  <p class="help">Cada perfil lleva sus propias jornadas y ajustes: otra persona, otro trabajo o uno de pruebas para trastear sin tocar tus datos.</p>
+  <div class="group">${listaPerfiles}</div>
+  <button type="button" class="btn" data-action="nuevo-perfil">${ico('plus')}Crear perfil</button>
 
   <h2>Pantalla</h2>
   <div class="group">
@@ -287,6 +368,12 @@ function vAjustes() {
       <span>Si una jornada acaba antes de lo previsto, acumular solo lo que se trabajó de más</span></label>
   </div>
 
+  <h2>Traer las horas del Excel</h2>
+  <p class="help">Elige el Excel donde llevabas la jornada (una hoja por mes) y la app apunta sola todos los días. Antes de guardar nada te enseña lo que ha encontrado.</p>
+  <div class="actions">
+    <label class="btn" for="excel">${ico('sheet')}Importar Excel<input id="excel" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-action="excel" hidden></label>
+  </div>
+
   <h2>Copia de seguridad</h2>
   <p class="help">Tus datos se guardan solo en este dispositivo. Exporta una copia de vez en cuando, y úsala para pasar tus horas del iPhone al ordenador.</p>
   <div class="actions">
@@ -296,7 +383,7 @@ function vAjustes() {
   <div class="actions">
     <button type="button" class="btn danger" data-action="borrar-todo">${ico('trash')}Borrar todos los datos</button>
   </div>
-  <p class="help center">${plural(state.registros.length, 'registro guardado', 'registros guardados')}</p>`;
+  <p class="help center">${plural(state.registros.length, 'registro guardado', 'registros guardados')}${perfiles.lista.length > 1 ? ` en «${esc(perfilActivo().nombre)}»` : ''}</p>`;
 }
 
 const VISTAS = { inicio: vInicio, registro: vRegistro, resumen: vResumen, ajustes: vAjustes };
@@ -304,13 +391,32 @@ const VISTAS = { inicio: vInicio, registro: vRegistro, resumen: vResumen, ajuste
 function render() {
   aplicarApariencia();
   app.innerHTML = VISTAS[tab]();
+  const bp = $('#btn-perfil');
+  bp.hidden = perfiles.lista.length < 2;
+  bp.innerHTML = `${ico('user')}<span>${esc(perfilActivo().nombre)}</span>`;
+  bp.setAttribute('aria-label', `Perfil: ${perfilActivo().nombre}. Cambiar de perfil`);
   $$('.nav button').forEach((b) => {
     const on = b.dataset.tab === tab;
     b.classList.toggle('on', on);
     if (on) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
   });
+  moverLente();
 }
+
+/** Coloca la "lente" de cristal sobre la pestaña activa (se desliza gracias a la transición CSS). */
+function moverLente() {
+  const nav = $('.nav');
+  const b = $('.nav button.on');
+  const lente = $('.nav-lens');
+  if (!b || !lente) return;
+  lente.style.width = `${b.offsetWidth}px`;
+  lente.style.height = `${b.offsetHeight}px`;
+  lente.style.transform = `translate(${b.offsetLeft}px, ${b.offsetTop}px)`;
+  if (!nav.classList.contains('ready')) requestAnimationFrame(() => requestAnimationFrame(() => nav.classList.add('ready')));
+}
+addEventListener('resize', moverLente);
+document.fonts?.ready.then(moverLente);
 
 function irA(t) {
   tab = t;
@@ -332,7 +438,7 @@ function abrirJornada(reg) {
   const r = reg || {
     fecha: fechaISO(), tipoId: tipo.id, proyecto: ult?.proyecto || '', inicio,
     fin: fromMin(toMin(inicio) + tipo.horas * 60 + tipo.comidaMin),
-    comidaMin: tipo.comidaMin, horasPrevistas: tipo.horas, acumula: tipo.acumula, extraPagada: false, notas: '',
+    comidaMin: tipo.comidaMin, horasPrevistas: tipo.horas, acumula: tipo.acumula, extraManual: null, extraPagada: false, notas: '',
   };
   const proyectos = [...new Set(state.registros.map((x) => x.proyecto).filter(Boolean))];
 
@@ -355,11 +461,13 @@ function abrirJornada(reg) {
     </div>
     <output class="result" id="preview" for="j-inicio j-fin j-comida"></output>
     <details>
-      <summary>Horas previstas y acumuladas de este día</summary>
-      <div class="fields two">
-        <label for="j-prev">Previstas (h)<input id="j-prev" type="number" inputmode="decimal" name="horasPrevistas" step="0.25" min="0" value="${r.horasPrevistas}"></label>
-        <label for="j-acum">Acumula (h)<input id="j-acum" type="number" inputmode="decimal" name="acumula" step="0.25" min="0" value="${r.acumula}"></label>
+      <summary>Horas citadas, acumuladas y extra de este día</summary>
+      <div class="fields three">
+        <label for="j-prev">Citadas (h)<input id="j-prev" type="number" inputmode="decimal" name="horasPrevistas" step="any" min="0" value="${r.horasPrevistas}"></label>
+        <label for="j-acum">Acumula (h)<input id="j-acum" type="number" inputmode="decimal" name="acumula" step="any" value="${r.acumula}"></label>
+        <label for="j-extra">Extra (h)<input id="j-extra" type="number" inputmode="decimal" name="extraManual" step="any" min="0" value="${r.extraManual ?? ''}" placeholder="Auto"></label>
       </div>
+      <p class="help flush">Citadas: las horas de citación sin la comida (de 8:00 a 18:00 son 9). Acumulas lo que pase de ${dec(S().horasDiaLibre * 60)}. Deja «Extra» vacío para que se calcule sola.</p>
     </details>
     <label class="check" for="j-pagada"><input id="j-pagada" type="checkbox" name="extraPagada" ${r.extraPagada ? 'checked' : ''}><span>Ya he cobrado las horas extra de este día</span></label>
     <label for="j-notas">Notas<textarea id="j-notas" name="notas" rows="2" placeholder="Opcional">${esc(r.notas)}</textarea></label>
@@ -382,7 +490,7 @@ function abrirJornada(reg) {
       <span class="r"><small>Trabajadas</small><b>${fmtMin(c.trabajadas)}</b></span>
       <span class="r good"><small>Acumuladas</small><b>+${fmtMin(c.acumulada)}</b></span>
       <span class="r ${c.extra ? 'extra' : 'dim'}"><small>Extra</small><b>${c.extra ? '+' + fmtMin(c.extra) : '0h'}</b></span>
-      ${c.deficit ? `<span class="result-note">${fmtMin(c.deficit)} menos de lo previsto</span>` : ''}`;
+      ${c.deficit ? `<span class="result-note">${fmtMin(c.deficit)} menos de lo citado</span>` : ''}`;
   };
   f.addEventListener('input', (e) => {
     if (e.target.name === 'fin') finTocado = true;
@@ -395,6 +503,7 @@ function abrirJornada(reg) {
         if (!finTocado && toMin(f.inicio.value) != null) f.fin.value = fromMin(toMin(f.inicio.value) + t.horas * 60 + t.comidaMin);
       }
     }
+    if (e.target.name === 'horasPrevistas') f.acumula.value = Math.max(0, (Number(f.horasPrevistas.value) || 0) - (Number(S().horasDiaLibre) || 8));
     if (e.target.name === 'inicio' && !finTocado && toMin(f.inicio.value) != null) {
       f.fin.value = fromMin(toMin(f.inicio.value) + Number(f.horasPrevistas.value) * 60 + Number(f.comidaMin.value));
     }
@@ -428,6 +537,7 @@ function leerJornada(f) {
     comidaMin: Number(f.comidaMin.value) || 0,
     horasPrevistas: Number(f.horasPrevistas.value) || 0,
     acumula: Number(f.acumula.value) || 0,
+    extraManual: f.extraManual.value === '' ? null : Math.max(0, Number(f.extraManual.value) || 0),
     extraPagada: f.extraPagada.checked,
     notas: f.notas.value.trim(),
   };
@@ -476,6 +586,138 @@ function abrirLibre(reg) {
   abrirHoja();
 }
 
+function abrirAjuste(reg) {
+  const nuevo = !reg;
+  const r = reg || { fecha: fechaISO(), titulo: 'Festivo', horas: 0, notas: '' };
+  sheet.innerHTML = `<form method="dialog" class="sheet-form" id="f-ajuste">
+    <div class="grabber" aria-hidden="true"></div>
+    <div class="sheet-head"><h3 id="sheet-title">${nuevo ? 'Festivo, vacaciones o ajuste' : 'Editar'}</h3><button type="button" class="link" data-close>Cancelar</button></div>
+    <div class="fields two">
+      <label for="a-fecha">Fecha<input id="a-fecha" type="date" name="fecha" value="${esc(r.fecha)}" required></label>
+      <label for="a-titulo">Qué es<input id="a-titulo" name="titulo" list="dl-ajustes" value="${esc(r.titulo)}" autocomplete="off" required></label>
+    </div>
+    <datalist id="dl-ajustes"><option value="Festivo"><option value="Vacaciones"><option value="Baja"><option value="Ajuste de horas"></datalist>
+    <label for="a-horas">Horas que suma o resta a tus acumuladas<input id="a-horas" type="number" inputmode="decimal" name="horas" step="any" value="${r.horas}">
+      <small>0 si solo quieres dejar apuntado el día. Con signo menos para restar.</small></label>
+    <label for="a-notas">Notas<textarea id="a-notas" name="notas" rows="2" placeholder="Opcional">${esc(r.notas)}</textarea></label>
+    <div class="sheet-actions">
+      ${nuevo ? '' : `<button type="button" class="btn danger" data-borrar="${reg.id}">${ico('trash')}Eliminar</button>`}
+      <button class="btn primary" value="ok">Guardar</button>
+    </div>
+  </form>`;
+  const f = $('#f-ajuste');
+  f.addEventListener('submit', (e) => {
+    if (e.submitter?.value !== 'ok') return;
+    const d = { fecha: f.fecha.value, titulo: f.titulo.value.trim() || 'Ajuste de horas', horas: Number(f.horas.value) || 0, notas: f.notas.value.trim() };
+    if (!d.fecha) {
+      e.preventDefault();
+      toast('Falta la fecha.', true);
+      return;
+    }
+    const obj = { ...(reg || { id: nuevoId(), creado: Date.now() }), ...d, kind: 'ajuste' };
+    if (reg) state.registros = state.registros.map((x) => (x.id === reg.id ? obj : x));
+    else state.registros.push(obj);
+    persistir(nuevo ? 'Guardado' : 'Cambios guardados');
+  });
+  abrirHoja();
+}
+
+/* ---------- Importar el Excel ---------- */
+
+const fechaLarga = (iso) => parseFecha(iso).toLocaleDateString('es-ES', { day: 'numeric', month: 'long', year: 'numeric' });
+
+async function importarExcel(archivo) {
+  let hojas;
+  let previa;
+  try {
+    hojas = await leerXlsx(await archivo.arrayBuffer());
+    previa = interpretarLibro(hojas, S());
+  } catch (e) {
+    console.warn('Excel no reconocido', e);
+    toast('No he podido leer ese Excel. Tiene que ser un .xlsx con una hoja por mes.', true);
+    return;
+  }
+  const i = previa.info;
+  const mios = state.registros.filter((r) => r.origen !== 'excel');
+  const fechasMias = new Set(mios.map((r) => r.fecha));
+  const repetidos = previa.registros.filter((r) => fechasMias.has(r.fecha) && !r.cuadre).length;
+  const yaImportados = state.registros.length - mios.length;
+  const saldoInicial = Number(S().saldoInicial) || 0;
+  const proyecto = ultimaJornada()?.proyecto || '';
+  const mesUltimo = fmtMes(i.ultimoMes).toLowerCase();
+
+  sheet.innerHTML = `<form method="dialog" class="sheet-form" id="f-excel">
+    <div class="grabber" aria-hidden="true"></div>
+    <div class="sheet-head"><h3 id="sheet-title">Importar Excel</h3><button type="button" class="link" data-close>Cancelar</button></div>
+    <p class="help flush">He leído ${plural(i.hojas, 'hoja', 'hojas')}, del <b>${fechaLarga(i.desde)}</b> al <b>${fechaLarga(i.hasta)}</b>.</p>
+    <div class="result">
+      <span class="r"><small>Jornadas</small><b>${i.jornadas}</b></span>
+      <span class="r"><small>Días librados</small><b>${i.libres}</b></span>
+      <span class="r"><small>Festivos y otros</small><b>${i.ajustes}</b></span>
+      <span class="r good"><small>Acumuladas según el Excel</small><b>${fmtMin(i.saldoExcel * 60)}</b></span>
+    </div>
+    <label for="x-proyecto">Proyecto de estas jornadas<input id="x-proyecto" name="proyecto" value="${esc(proyecto)}" placeholder="Nombre de la serie" autocomplete="off"></label>
+    <label class="check" for="x-pagadas"><input id="x-pagadas" type="checkbox" name="pagadas" checked><span>Dar por cobradas las horas extra anteriores a ${esc(mesUltimo)}</span></label>
+    ${saldoInicial ? `<label class="check" for="x-saldo"><input id="x-saldo" type="checkbox" name="saldo" checked><span>Quitar las ${dec(saldoInicial * 60)} h que pusiste en «Horas que ya tenías acumuladas» (el Excel ya las cuenta)</span></label>` : ''}
+    ${i.cuadre ? `<p class="help flush">En los primeros años el Excel no pasaba el saldo de un mes al siguiente, así que añado un ajuste de ${fmtMin(i.cuadre * 60)} el ${fechaLarga(i.fechaCuadre)} para que el total coincida con el de tu última hoja.</p>` : ''}
+    ${repetidos ? `<p class="help flush">${plural(repetidos, 'día ya lo tienes apuntado', 'días ya los tienes apuntados')} en la app: ${repetidos === 1 ? 'se queda' : 'se quedan'} como ${repetidos === 1 ? 'está' : 'están'} y no se ${repetidos === 1 ? 'duplica' : 'duplican'}.</p>` : ''}
+    ${yaImportados ? `<p class="help flush">Los ${yaImportados} registros que importaste antes del Excel se sustituyen por estos.</p>` : ''}
+    <div class="sheet-actions"><button class="btn primary" value="ok">Importar ${previa.registros.length - repetidos} registros</button></div>
+  </form>`;
+  const f = $('#f-excel');
+  f.addEventListener('submit', (e) => {
+    if (e.submitter?.value !== 'ok') return;
+    const { registros } = interpretarLibro(hojas, S(), { proyecto: f.proyecto.value.trim() });
+    const corte = `${i.ultimoMes}-01`;
+    const nuevos = registros.filter((r) => r.cuadre || !fechasMias.has(r.fecha));
+    if (f.pagadas.checked) for (const r of nuevos) if (r.kind === 'jornada' && r.fecha < corte) r.extraPagada = true;
+    if (f.saldo?.checked) S().saldoInicial = 0;
+    state.registros = [...mios, ...nuevos];
+    mes = i.ultimoMes;
+    semana = lunesDe(i.hasta);
+    tab = 'inicio';
+    persistir(`Excel importado: ${nuevos.length} registros`);
+    window.scrollTo(0, 0);
+  });
+  abrirHoja();
+}
+
+/* ---------- Perfiles ---------- */
+
+function usarPerfil(id) {
+  if (!perfiles.lista.some((p) => p.id === id)) return;
+  perfiles.activo = id;
+  guardarPerfiles(perfiles);
+  state = cargar(id);
+  mes = mesISO();
+  semana = lunesDe(fechaISO());
+  render();
+  toast(`Perfil «${perfilActivo().nombre}»`);
+}
+
+function nuevoPerfil() {
+  const nombre = (prompt('Nombre del perfil (una persona, un trabajo, «Pruebas»…)') || '').trim();
+  if (!nombre) return;
+  const id = nuevoId();
+  perfiles.lista.push({ id, nombre });
+  // El perfil nuevo empieza vacío, con la misma apariencia que el actual.
+  guardar(normalizar({ settings: { tema: S().tema, tamanoLetra: S().tamanoLetra } }), id);
+  usarPerfil(id);
+}
+
+function borrarPerfil(id) {
+  const p = perfiles.lista.find((x) => x.id === id);
+  if (!p || perfiles.lista.length < 2) return;
+  const n = cargar(id).registros.length;
+  if (!confirm(`¿Borrar el perfil «${p.nombre}» con sus ${plural(n, 'registro', 'registros')}? No se puede deshacer.`)) return;
+  perfiles.lista = perfiles.lista.filter((x) => x.id !== id);
+  borrarDatosPerfil(id);
+  if (perfiles.activo === id) return usarPerfil(perfiles.lista[0].id);
+  guardarPerfiles(perfiles);
+  render();
+  toast('Perfil borrado');
+}
+
 function abrirHoja() {
   sheet.showModal();
   document.body.classList.add('modal');
@@ -502,6 +744,7 @@ $('.nav').addEventListener('click', (e) => {
   if (b) irA(b.dataset.tab);
 });
 $('#btn-add').addEventListener('click', () => abrirJornada());
+$('#btn-perfil').addEventListener('click', () => irA('ajustes'));
 
 function descargar(nombre, contenido, tipo) {
   const url = URL.createObjectURL(new Blob([contenido], { type: tipo }));
@@ -516,14 +759,15 @@ app.addEventListener('click', (e) => {
   const edit = e.target.closest('[data-edit]');
   if (edit) {
     const reg = state.registros.find((x) => x.id === edit.dataset.edit);
-    if (reg) (reg.kind === 'libre' ? abrirLibre : abrirJornada)(reg);
+    if (reg) (reg.kind === 'libre' ? abrirLibre : reg.kind === 'ajuste' ? abrirAjuste : abrirJornada)(reg);
     return;
   }
   const ir = e.target.closest('[data-ir]');
   if (ir) return irA(ir.dataset.ir);
   const m = e.target.closest('[data-mes]');
   if (m) {
-    mes = moverMes(mes, Number(m.dataset.mes) * (tab === 'resumen' && modoResumen === 'año' ? 12 : 1));
+    if (tab === 'resumen' && modoResumen === 'semana') semana = moverDia(semana, 7 * Number(m.dataset.mes));
+    else mes = moverMes(mes, Number(m.dataset.mes) * (tab === 'resumen' && modoResumen === 'año' ? 12 : 1));
     return render();
   }
   const modo = e.target.closest('[data-modo]');
@@ -536,6 +780,10 @@ app.addEventListener('click', (e) => {
   switch (a.dataset.action) {
     case 'nueva-jornada': return abrirJornada();
     case 'nuevo-libre': return abrirLibre();
+    case 'nuevo-ajuste': return abrirAjuste();
+    case 'nuevo-perfil': return nuevoPerfil();
+    case 'usar-perfil': return usarPerfil(a.dataset.id);
+    case 'borrar-perfil': return borrarPerfil(a.dataset.id);
     case 'csv': return descargar(`jornadas-${a.dataset.prefijo}.csv`, aCSV(state.registros, S(), a.dataset.prefijo), 'text/csv;charset=utf-8');
     case 'exportar': return descargar(`jornada-copia-${fechaISO()}.json`, JSON.stringify(state, null, 2), 'application/json');
     case 'nuevo-tipo':
@@ -550,7 +798,7 @@ app.addEventListener('click', (e) => {
       return;
     }
     case 'borrar-todo':
-      if (confirm('Se borrarán todas las jornadas y ajustes de este dispositivo. ¿Seguro?') && confirm('No se puede deshacer. ¿Has exportado una copia?')) {
+      if (confirm(`Se borrarán todas las jornadas y ajustes ${perfiles.lista.length > 1 ? `del perfil «${perfilActivo().nombre}»` : 'de este dispositivo'}. ¿Seguro?`) && confirm('No se puede deshacer. ¿Has exportado una copia?')) {
         state = normalizar();
         persistir('Datos borrados');
       }
@@ -574,6 +822,17 @@ app.addEventListener('change', (e) => {
       el.value = '';
     });
     return;
+  }
+  if (el.dataset.action === 'excel' && el.files?.[0]) {
+    importarExcel(el.files[0]).finally(() => (el.value = ''));
+    return;
+  }
+  if (el.dataset.perfilNombre) {
+    const p = perfiles.lista.find((x) => x.id === el.dataset.perfilNombre);
+    if (p) p.nombre = el.value.trim() || p.nombre;
+    guardarPerfiles(perfiles);
+    render();
+    return toast('Nombre guardado');
   }
   if (el.dataset.setStr) {
     S()[el.dataset.setStr] = el.value;

@@ -19,7 +19,9 @@
   <script>
     // Aplica tema y tamaño de letra antes de pintar, para que no parpadee.
     try {
-      const s = JSON.parse(localStorage.getItem('controlador-jornada:v1') || '{}').settings || {};
+      const p = JSON.parse(localStorage.getItem('controlador-jornada:perfiles') || '{}').activo;
+      const k = 'controlador-jornada:v1' + (p && p !== 'principal' ? ':' + p : '');
+      const s = JSON.parse(localStorage.getItem(k) || '{}').settings || {};
       if (s.tema === 'claro') document.documentElement.dataset.theme = 'light';
       if (s.tema === 'oscuro') document.documentElement.dataset.theme = 'dark';
       if (s.tamanoLetra) document.documentElement.dataset.size = s.tamanoLetra;
@@ -32,13 +34,15 @@
       <img src="icons/icon-192.png" alt="" width="32" height="32">
       <span>Jornada</span>
     </div>
+    <button class="perfil-btn" id="btn-perfil" type="button" hidden></button>
     <button class="btn primary compact" id="btn-add" type="button">
       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
       <span>Añadir</span>
     </button>
   </header>
 
-  <nav class="nav" aria-label="Secciones">
+  <nav class="nav glass" aria-label="Secciones">
+    <span class="nav-lens" aria-hidden="true"></span>
     <button type="button" data-tab="inicio">
       <span class="nav-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11 12 4.5 20 11v8.5a1 1 0 0 1-1 1h-4.5V15h-5v5.5H5a1 1 0 0 1-1-1z"/></svg></span>
       <span class="nav-txt">Inicio</span>

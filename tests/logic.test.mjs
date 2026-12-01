@@ -88,3 +88,70 @@ test('CSV usa ; y comas decimales', () => {
   assert.match(csv, /"Serie; A"/);
   assert.match(csv, /9,5;9;0,5;No;1/);
 });
+
+/* ---------- Ajustes, extra manual, parte semanal e importación ---------- */
+import { parteSemanal, lunesDe } from '../js/logic.js';
+import { horaAMin, interpretarLibro } from '../js/importar.js';
+
+test('la extra escrita a mano manda sobre la calculada', () => {
+  assert.equal(calcularJornada(normal({ fin: '20:20', extraManual: 0.5 }), S).extra, 30);
+  assert.equal(calcularJornada(normal({ fin: '20:20', extraManual: null }), S).extra, 140);
+});
+
+test('los ajustes suman o restan a la bolsa', () => {
+  const b = resumenBolsa([normal(), { kind: 'ajuste', fecha: '2026-11-03', horas: 2 }, { kind: 'ajuste', fecha: '2026-11-04', horas: -1.5 }], S);
+  assert.equal(b.saldo, 90);
+});
+
+test('parte semanal como la hoja de producción (semana del 16 de noviembre de 2026)', () => {
+  const regs = [
+    normal({ fecha: '2026-11-16' }),
+    ext({ fecha: '2026-11-17', inicio: '07:30', fin: '22:00' }),
+    { kind: 'libre', fecha: '2026-11-18', horas: 8 },
+    normal({ fecha: '2026-11-19' }),
+    normal({ fecha: '2026-11-20' }),
+  ];
+  assert.equal(lunesDe('2026-11-22'), '2026-11-16');
+  const p = parteSemanal(regs, S, '2026-11-16');
+  assert.deepEqual([p.dias[1].realizadas, p.dias[1].citadas, p.dias[1].acumuladas, p.dias[1].extras], [810, 600, 120, 210]);
+  assert.equal(p.dias[2].compensadas, -480);
+  assert.equal(p.dias[2].texto, 'Libranza');
+  assert.equal(p.neto, -180);
+  assert.equal(p.extras, 210);
+});
+
+test('horas escritas como 19.3 o 7.30 en el Excel', () => {
+  assert.equal(horaAMin(19.3), 19 * 60 + 30);
+  assert.equal(horaAMin(18.07), 18 * 60 + 7);
+  assert.equal(horaAMin('7.30'), 450);
+  assert.equal(horaAMin(8), 480);
+});
+
+test('importar hojas mensuales: semanas partidas, libranzas y saldo final', () => {
+  const cab = { n: 12, c: { B: 'FECHA', C: 'INICIO DE\nJORNADA', D: 'FIN DE \nJORNADA', E: 'HORARIO\nCOMIDA', F: 'TOTAL HORAS DE TRABAJO\nEFECTIVAS', G: 'HORAS \nORDINARIAS', H: 'HORAS\nCOMPENSADAS', I: 'HORAS\nACUMULADAS', J: 'HORAS \nEXTRAS', K: 'OBSERVACIONES', L: 'FIRMA' } };
+  const hoja = (nombre, mes, anio, filas) => ({ nombre, filas: [{ n: 8, c: { B: 'MES', E: mes } }, { n: 10, c: { B: 'AÑO', E: anio } }, cab, ...filas.map((c, i) => ({ n: 13 + i, c }))] });
+  const oct = hoja('OCT 2026', 'OCTUBRE', 2026, [
+    { I: 5 },
+    { B: 29, C: 8, D: 18, E: 1, F: 9, G: 9, I: 1, K: 'Plato A' },
+    { B: 30, C: 'LIBRANZA', H: -8 },
+    { B: 31 },
+    { H: -8, I: 6 },
+  ]);
+  const nov = hoja('NOV 2026', 'NOVIEMBRE', 2026, [
+    { I: -2 },
+    { B: 30 },
+    { B: 31 },
+    { B: 1 },
+    { B: 2, C: 'FESTIVO', F: 8, G: 8 },
+    { B: 3, C: '7.30', D: 22, E: 1, F: 13.5, G: 10, I: 2, J: 3.5, K: 'Rodaje' },
+  ]);
+  const { registros, info } = interpretarLibro([nov, oct], S);
+  assert.deepEqual(registros.map((r) => [r.fecha, r.kind]), [
+    ['2026-10-28', 'ajuste'], ['2026-10-29', 'jornada'], ['2026-10-30', 'libre'], ['2026-11-02', 'ajuste'], ['2026-11-03', 'jornada'],
+  ]);
+  assert.equal(info.saldoExcel, 0);
+  assert.equal(info.cuadre, 5);
+  const rodaje = registros.at(-1);
+  assert.deepEqual([rodaje.inicio, rodaje.fin, rodaje.horasPrevistas, rodaje.acumula, rodaje.extraManual], ['07:30', '22:00', 10, 2, 3.5]);
+  assert.equal(calcularJornada(rodaje, S).extra, 210);
+});
