@@ -1,7 +1,7 @@
 // Service worker: permite usar la app sin conexión.
 // Sirve desde caché y actualiza en segundo plano (la siguiente apertura ya trae la versión nueva).
 // Al cambiar cualquier archivo de la app, sube el número de CACHE.
-const CACHE = 'jornada-v4';
+const CACHE = 'jornada-v5';
 const FUENTES = 'jornada-fuentes-v1';
 const ARCHIVOS = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',

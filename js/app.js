@@ -212,15 +212,17 @@ function vInicio() {
 function vRegistro() {
   const regs = ordenados().filter((r) => r.fecha.startsWith(mes));
   const r = resumenPeriodo(state.registros, S(), mes);
+  const neto = r.acumulada - r.librado; // lo ganado en el mes menos lo que se ha librado
   return `
   <h1 class="page-title">Registro</h1>
   ${selectorMes(fmtMes(mes))}
   <section class="stats four" aria-label="Totales del mes">
     ${stat('Jornadas', r.dias)}
     ${stat('Trabajadas', fmtMin(r.trabajadas))}
-    ${stat('Acumuladas', fmtMin(r.acumulada), r.acumulada ? 'good' : '')}
+    ${stat('Acumuladas', fmtMin(neto), neto > 0 ? 'good' : neto < 0 ? 'neg' : '')}
     ${stat('Extra', fmtMin(r.extra), r.extra ? 'extra' : '')}
   </section>
+  ${r.librado ? `<p class="help flush">Acumuladas del mes: ${fmtMin(r.acumulada)} ganadas menos ${fmtMin(r.librado)} libradas.</p>` : ''}
   ${lista(regs, `No hay registros en ${fmtMes(mes).toLowerCase()}.`)}`;
 }
 

@@ -491,3 +491,4 @@ dialog #toast { bottom: calc(1.5rem + env(safe-area-inset-bottom, 0px)); }
   .parte th, .parte td { padding: 0.6875rem 0.4375rem; }
   .parte th[scope="row"], .parte thead th:first-child { padding-left: 0.75rem; }
 }
+.stat-v.neg { color: var(--neg); }
