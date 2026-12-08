@@ -1,10 +1,10 @@
 // Service worker: permite usar la app sin conexión.
 // Sirve desde caché y actualiza en segundo plano (la siguiente apertura ya trae la versión nueva).
 // Al cambiar cualquier archivo de la app, sube el número de CACHE (y VERSION en js/app.js, que es el que se ve en Ajustes).
-const CACHE = 'jornada-v8';
+const CACHE = 'jornada-v9';
 const FUENTES = 'jornada-fuentes-v1';
 const ARCHIVOS = [
-  './', 'index.html', 'styles.css', 'manifest.webmanifest',
+  './', 'index.html', 'styles.css', 'manifest.webmanifest', 'fonts/atkinson-next.woff2',
   'js/app.js', 'js/logic.js', 'js/store.js', 'js/importar.js', 'js/sincro.js', 'js/nube.js', 'js/nube-config.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
 ];

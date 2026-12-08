@@ -6,12 +6,15 @@ import { cargar, guardar, normalizar, pedirPersistencia, cargarPerfiles, guardar
 import * as nube from './nube.js';
 
 /** Sube este número junto con CACHE en sw.js: se ve al final de Ajustes para saber qué versión hay instalada. */
-const VERSION = 8;
+const VERSION = 9;
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const app = $('#app');
 const sheet = $('#sheet');
+
+// La página de error (404.html) lee esto para saber adónde volver.
+try { localStorage.setItem('controlador-jornada:base', new URL('./', location.href).pathname); } catch {}
 
 let perfiles = cargarPerfiles();
 let state = cargar(perfiles.activo);
@@ -51,7 +54,7 @@ const ICON = {
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
   cloud: '<path d="M7 19h10.5a4 4 0 0 0 .5-7.97A6 6 0 0 0 6.6 9.2 5 5 0 0 0 7 19z"/>',
 };
-const ico = (n) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`;
+const ico = (n) => `<svg class="ico ico-${n}" viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`;
 
 /* ---------- Fechas ---------- */
 function parseFecha(iso) {
@@ -82,7 +85,16 @@ function persistir(msg) {
   if (!guardar(state, perfiles.activo)) toast('No se ha podido guardar. Exporta una copia desde Ajustes.', true);
   else {
     if (antes) nube.cambiosLocales(antes, state);
-    if (msg) toast(msg);
+    const b = resumenBolsa(state.registros, S());
+    if (bolsaVista) {
+      if (b.diasDisponibles > bolsaVista.dias) momento = { tipo: 'gana', desde: 0 };
+      else if (b.diasDisponibles < bolsaVista.dias) momento = { tipo: 'gasta', desde: null };
+      else if (b.resto > bolsaVista.resto) momento = { tipo: 'suma', desde: bolsaVista.resto / trozos().min };
+    }
+    const guardado = /^(Jornada|Cambios|Guardado|Día libre)/.test(msg || '');
+    if (guardado && momento?.tipo === 'gana') toast('¡Corten! Has ganado un día libre.');
+    else if (guardado && momento?.tipo === 'gasta') toast('Día librado. Buen descanso.');
+    else if (msg) toast(msg);
   }
   render();
 }
@@ -129,6 +141,7 @@ function filaRegistro(r) {
         <span class="row-meta">${esc(r.notas || `Descontado de tus horas acumuladas · ${mesCorto}`)}</span>
         <span class="chips"><span class="chip neg">${fmtMin((Number(r.horas) || 0) * 60)} compensadas</span></span>
       </span>
+      ${tira(-(Number(r.horas) || 0) * 60)}
     </button></li>`;
   }
   if (r.kind === 'ajuste') {
@@ -140,6 +153,7 @@ function filaRegistro(r) {
         ${r.notas ? `<span class="row-meta">${esc(r.notas)}</span>` : ''}
         ${h ? `<span class="chips"><span class="chip ${h > 0 ? 'good' : 'neg'}">${h > 0 ? '+' : ''}${fmtMin(h)} acumuladas</span></span>` : ''}
       </span>
+      ${tira(h)}
     </button></li>`;
   }
   const c = calcularJornada(r, S());
@@ -163,13 +177,14 @@ function filaRegistro(r) {
         ${c.deficit ? `<span class="chip">${fmtMin(c.deficit)} menos</span>` : ''}
       </span>
     </span>
+    ${tira(c.acumulada)}
   </button></li>`;
 }
 
 function lista(regs, vacio) {
   if (!regs.length) {
     return `<div class="empty">${ico('clock')}<p>${vacio}</p>
-      <button type="button" class="btn primary" data-action="nueva-jornada">${ico('plus')}Añadir jornada</button></div>`;
+      <button type="button" class="btn" data-action="nueva-jornada">${ico('plus')}Añadir jornada</button></div>`;
   }
   return `<ul class="list">${regs.map(filaRegistro).join('')}</ul>`;
 }
@@ -182,34 +197,126 @@ function selectorMes(label) {
   </div>`;
 }
 
+/* ---------- El anillo: un trozo por cada hora que falta para el día libre ---------- */
+
+/** Cuántos trozos tiene el anillo y cuántos minutos vale cada uno (con 8h para librar: 8 trozos de 1h). */
+function trozos() {
+  const dia = Math.max(1, Math.round((Number(S().horasDiaLibre) || 8) * 60));
+  const n = Math.max(2, Math.min(16, Math.round(dia / 60)));
+  return { n, min: dia / n, dia };
+}
+
+/** Arco del trozo i de n, entero o solo una parte (0..1). El SVG ya está girado −90°: empieza arriba. */
+function arcoTrozo(i, n, parte = 1) {
+  const hueco = n > 12 ? 3 : 5;
+  const ancho = 360 / n - hueco;
+  const a0 = ((i * 360) / n + hueco / 2) * (Math.PI / 180);
+  const a1 = a0 + ancho * Math.max(0.04, parte) * (Math.PI / 180);
+  const p = (a) => `${(50 + 42 * Math.cos(a)).toFixed(2)} ${(50 + 42 * Math.sin(a)).toFixed(2)}`;
+  return `M${p(a0)}A42 42 0 0 1 ${p(a1)}`;
+}
+
+/**
+ * Dibuja el anillo. `llenos` son los trozos encendidos (puede llevar decimales), `fantasma` los que
+ * sumaría la primera jornada, `desde` el trozo a partir del cual se acaban de encender, y `destello`
+ * pinta encima un anillo entero para el momento de ganar o gastar un día.
+ */
+function anilloSVG(n, llenos, { fantasma = 0, desde = null, destello = false } = {}) {
+  let s = '';
+  for (let i = 0; i < n; i++) s += `<path class="ring-bg" d="${arcoTrozo(i, n)}"/>`;
+  for (let i = Math.floor(llenos); i < Math.min(n, llenos + fantasma); i++) s += `<path class="ring-ghost" d="${arcoTrozo(i, n)}"/>`;
+  for (let i = 0; i < Math.min(n, Math.ceil(llenos - 0.001)); i++) {
+    const nuevo = desde != null && i >= Math.floor(desde + 0.001);
+    s += `<path class="ring-fg${nuevo ? ' nuevo' : ''}" style="--i:${nuevo ? i - Math.floor(desde + 0.001) : 0}" d="${arcoTrozo(i, n, Math.min(1, llenos - i))}"/>`;
+  }
+  if (destello) for (let i = 0; i < n; i++) s += `<path class="ring-flash" style="--i:${i}" d="${arcoTrozo(i, n)}"/>`;
+  return `<svg viewBox="0 0 100 100" aria-hidden="true">${s}</svg>`;
+}
+
+/** Tira de trozos que una jornada suma (llenos) o que un día librado gasta (huecos). */
+function tira(min) {
+  const t = trozos();
+  const c = Math.min(t.n, Math.abs(min) / t.min);
+  if (c < 0.05) return '';
+  if (min < 0) return `<span class="ring mini librado tira-anillo" aria-hidden="true">${anilloSVG(t.n, 0)}</span>`;
+  let s = '';
+  for (let i = 0; i < Math.ceil(c - 0.001); i++) s += `<i style="--f:${Math.round(Math.min(1, c - i) * 100)}%"></i>`;
+  return `<span class="tira${min < 0 ? ' gasta' : ''}" aria-hidden="true">${s}</span>`;
+}
+
+/** Lo que acaba de pasar con tus horas, para que el anillo lo cuente: 'inicio' | 'suma' | 'gana' | 'gasta'. */
+let momento = { tipo: 'inicio', desde: 0 };
+let bolsaVista = null;
+
+/** Lo que se ve en Inicio antes de apuntar nada: una jornada de muestra y lo que haría con tus horas. */
+function ejemplo() {
+  const t = S().tipos[0];
+  const dia = Number(S().horasDiaLibre) || 8;
+  const hoy = parseFecha(fechaISO());
+  const fin = fromMin(toMin('08:00') + t.horas * 60 + t.comidaMin + 30);
+  const jornadas = t.acumula > 0 ? Math.ceil(dia / t.acumula) : 0;
+  return `<div class="ejemplo">
+    <span class="ejemplo-tag">Ejemplo</span>
+    <div class="row" aria-hidden="true">
+      <span class="tile" style="--tile:var(--t0)">
+        <span class="tile-d">${hoy.getDate()}</span>
+        <span class="tile-w">${hoy.toLocaleDateString('es-ES', { weekday: 'short' }).replace('.', '')}</span>
+      </span>
+      <span class="row-body">
+        <span class="row-title">Serie · ${esc(t.nombre)}</span>
+        <span class="row-meta">8:00 a ${esc(horaCorta(fin))} · ${fmtMin(t.horas * 60 + 30)} trabajadas</span>
+        <span class="chips"><span class="chip good">+${fmtMin(t.acumula * 60)} acumulada</span><span class="chip extra">+30m extra</span></span>
+      </span>
+      ${tira(t.acumula * 60)}
+    </div>
+    <p class="ejemplo-nota">Así se verá cada jornada que apuntes. ${jornadas ? `Con <b>${plural(jornadas, 'jornada', 'jornadas')}</b> como esta tienes <b>un día libre</b>, y la media hora de más queda apuntada como extra sin cobrar.` : ''}</p>
+    <div class="result" aria-hidden="true">
+      <span class="r"><small>Trabajadas</small><b>${fmtMin(t.horas * 60 + 30)}</b></span>
+      <span class="r good"><small>Acumuladas</small><b>+${fmtMin(t.acumula * 60)}</b></span>
+      <span class="r extra"><small>Extra</small><b>+30m</b></span>
+    </div>
+    <div class="avance" aria-hidden="true">
+      <span class="ring mini">${anilloSVG(trozos().n, (t.acumula * 60) / trozos().min)}</span>
+      <p><b>${fmtMin(t.acumula * 60)}</b> de ${fmtMin(dia * 60)}: se enciende un trozo del anillo. Con el anillo completo, día libre.</p>
+    </div>
+  </div>`;
+}
+
 const stat = (label, valor, cls = '') => `<div class="stat"><span class="stat-l">${label}</span><span class="stat-v ${cls}">${valor}</span></div>`;
 
 /* ---------- Vistas ---------- */
 
 function vInicio() {
   const b = resumenBolsa(state.registros, S());
-  const p = b.saldo > 0 ? b.resto / b.dia : 0;
-  const C = 2 * Math.PI * 42;
+  const tz = trozos();
+  const m = momento;
+  momento = null; // el anillo lo cuenta una vez
   const rm = resumenPeriodo(state.registros, S(), mesISO());
   const pend = extraPendienteTotal(state.registros, S());
 
+  const vacia = !state.registros.length;
+  const tipo0 = S().tipos[0];
+  // Sin jornadas todavía: el anillo enseña en punteado lo que sumaría la primera, para que se entienda la idea.
+  const pFantasma = vacia && tipo0 ? Math.min(tz.n, (tipo0.acumula * 60) / tz.min) : 0;
   const pill = b.saldo < 0 ? `<span class="pill neg">Has librado ${fmtMin(-b.saldo)} de más</span>` : '';
   const dias = b.diasDisponibles;
+  // Con un día ya ganado y sin horas sueltas, el anillo se queda encendido entero: ese día está ahí, guardado.
+  const completo = dias > 0 && b.resto === 0;
 
   return `
-  <h1 class="page-title">${esc(fmtHoy())}</h1>
+  <h1 class="page-title"><span class="vh">Jornada: tus horas a </span>${esc(fmtHoy())}</h1>
+  <div class="cols"><div class="col">
   <section class="hero" aria-label="Horas acumuladas">
     <div class="hero-text">
       <p class="eyebrow">Horas acumuladas</p>
       <p class="hero-num ${b.saldo < 0 ? 'neg' : ''}">${fmtMin(b.saldo)}</p>
       ${pill}
-      <p class="hero-sub">Te ${b.paraSiguiente === 60 ? 'falta' : 'faltan'} <b>${fmtMin(b.paraSiguiente)}</b> para el siguiente día libre.</p>
+      ${dias ? `<p class="hero-sub">Tienes <b class="good">${plural(dias, 'día libre guardado', 'días libres guardados')}</b>.</p>` : ''}
+      <p class="hero-sub">${completo ? `El anillo está completo. Para el siguiente día libre te faltan <b>${fmtMin(b.paraSiguiente)}</b>.` : `Te ${b.paraSiguiente === 60 ? 'falta' : 'faltan'} <b>${fmtMin(b.paraSiguiente)}</b> para el siguiente día libre. Cada trozo del anillo es ${tz.min === 60 ? 'una hora' : fmtMin(tz.min)}.`}</p>
+      ${pFantasma ? `<p class="hero-sub">Cada jornada «${esc(tipo0.nombre)}» suma <b>${fmtMin(tipo0.acumula * 60)}</b>.</p>` : ''}
     </div>
-    <div class="ring ${dias ? 'has' : ''}" role="img" aria-label="${plural(dias, 'día libre disponible', 'días libres disponibles')}. Llevas ${dec(b.resto)} de ${dec(b.dia)} horas para el siguiente.">
-      <svg viewBox="0 0 100 100" aria-hidden="true">
-        <circle class="ring-bg" cx="50" cy="50" r="42"/>
-        <circle class="ring-fg" cx="50" cy="50" r="42" stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${(C * (1 - p)).toFixed(1)}"/>
-      </svg>
+    <div class="ring ${dias ? 'has' : ''} ${completo ? 'completo' : ''} ${m ? esc(m.tipo) : ''}" role="img" aria-label="${plural(dias, 'día libre disponible', 'días libres disponibles')}. Llevas ${dec(b.resto)} de ${dec(b.dia)} horas para el siguiente.">
+      ${anilloSVG(tz.n, completo ? tz.n : b.saldo > 0 ? b.resto / tz.min : 0, { fantasma: pFantasma, desde: m ? (m.tipo === 'suma' ? m.desde : m.tipo === 'gasta' ? null : 0) : null, destello: m?.tipo === 'gana' || m?.tipo === 'gasta' })}
       <span class="ring-c"><b>${dias}</b><small>${dias === 1 ? 'día libre' : 'días libres'}</small></span>
     </div>
   </section>
@@ -218,8 +325,7 @@ function vInicio() {
     <button type="button" class="btn primary" data-action="nueva-jornada">${ico('plus')}Añadir jornada</button>
     <button type="button" class="btn" data-action="nuevo-libre">${ico('sun')}Librar un día</button>
   </div>
-  <p class="center tight"><button type="button" class="link" data-action="nuevo-ajuste">Apuntar festivo, vacaciones o un ajuste de horas</button></p>
-
+  <p class="center tight"><button type="button" class="link" data-action="nuevo-ajuste">Festivo, vacaciones o ajuste de horas</button></p>
   <section class="stats" aria-label="Este mes">
     ${stat('Jornadas este mes', rm.dias)}
     ${stat('Trabajadas este mes', fmtMin(rm.trabajadas))}
@@ -227,10 +333,10 @@ function vInicio() {
     ${stat('Extra sin cobrar', fmtMin(pend), pend ? 'extra' : '')}
   </section>
   ${pend ? `<div class="actions"><button type="button" class="btn" data-action="extras">${ico('check')}Apuntar horas extra cobradas</button></div>` : ''}
-
+  </div><div class="col">
   <div class="sec-head"><h2>Últimos registros</h2>${state.registros.length ? '<button type="button" class="link" data-ir="registro">Ver todo</button>' : ''}</div>
-  ${lista(ordenados().slice(0, 5), 'Todavía no hay jornadas. Añade la de hoy para empezar.')}
-  `;
+  ${vacia ? ejemplo() : lista(ordenados().slice(0, 5), '')}
+  </div></div>`;
 }
 
 function vRegistro() {
@@ -239,15 +345,19 @@ function vRegistro() {
   const neto = r.acumulada - r.librado; // lo ganado en el mes menos lo que se ha librado
   return `
   <h1 class="page-title">Registro</h1>
+  <div class="cols ancho-der"><div class="col fija">
   ${selectorMes(fmtMes(mes))}
   <section class="stats four" aria-label="Totales del mes">
     ${stat('Jornadas', r.dias)}
     ${stat('Trabajadas', fmtMin(r.trabajadas))}
-    ${stat('Acumuladas', fmtMin(neto), neto > 0 ? 'good' : neto < 0 ? 'neg' : '')}
+    ${stat(r.librado ? 'Saldo del mes' : 'Acumuladas', `${neto > 0 && r.librado ? '+' : ''}${fmtMin(neto)}`, neto > 0 ? 'good' : '')}
     ${stat('Extra', fmtMin(r.extra), r.extra ? 'extra' : '')}
   </section>
-  ${r.librado ? `<p class="help flush">Acumuladas del mes: ${fmtMin(r.acumulada)} ganadas menos ${fmtMin(r.librado)} libradas.</p>` : ''}
-  ${lista(regs, `No hay registros en ${fmtMes(mes).toLowerCase()}.`)}`;
+  ${r.librado ? `<p class="help flush">Saldo del mes: <b class="good">+${fmtMin(r.acumulada)}</b> acumuladas menos ${fmtMin(r.librado)} libradas.</p>` : ''}
+  ${regs.length ? `<p class="help flush leyenda"><span class="tira" aria-hidden="true"><i style="--f:100%"></i></span>Cada barra es una hora que suma al anillo. El anillo tachado es un día librado.</p>` : ''}
+  </div><div class="col">
+  ${lista(regs, `Sin citación en ${fmtMes(mes).toLowerCase()}: no hay nada apuntado este mes.`)}
+  </div></div>`;
 }
 
 function fmtSemana(lunes) {
@@ -296,11 +406,31 @@ function vSemana() {
   ${notas ? `<div class="sec-head"><h2>Observaciones</h2></div><ul class="obs">${notas}</ul>` : ''}`;
 }
 
+/** El periodo en anillos: los completos son días ganados, el último va por donde vayas y los huecos son días librados. */
+function filaDias(r, diaMin) {
+  if (!diaMin) return '';
+  const t = trozos();
+  const ganados = Math.floor(r.acumulada / diaMin);
+  const resto = (r.acumulada % diaMin) / t.min;
+  const TOPE = 9;
+  let s = '';
+  for (let i = 0; i < Math.min(ganados, TOPE); i++) s += `<span class="ring mini lleno">${anilloSVG(t.n, t.n)}</span>`;
+  if (ganados > TOPE) s += `<span class="dias-mas">+${ganados - TOPE}</span>`;
+  if (resto > 0.01 || !ganados) s += `<span class="ring mini">${anilloSVG(t.n, resto)}</span>`;
+  if (r.diasLibres) {
+    s += '<span class="dias-sep"></span>';
+    for (let i = 0; i < Math.min(r.diasLibres, 6); i++) s += `<span class="ring mini librado">${anilloSVG(t.n, 0)}</span>`;
+    if (r.diasLibres > 6) s += `<span class="dias-mas">+${r.diasLibres - 6}</span>`;
+  }
+  return `<div class="dias-fila" aria-hidden="true">${s}</div>`;
+}
+
 function vResumen() {
   if (modoResumen === 'semana') return vSemana();
   const prefijo = modoResumen === 'mes' ? mes : mes.slice(0, 4);
   const label = modoResumen === 'mes' ? fmtMes(mes) : mes.slice(0, 4);
   const r = resumenPeriodo(state.registros, S(), prefijo);
+  const diaMin = (Number(S().horasDiaLibre) || 0) * 60;
   const proyectos = r.proyectos.map((p) => `<li class="proj">
       <div class="proj-head"><span class="proj-name">${esc(p.proyecto)}</span><span class="proj-days">${plural(p.dias, 'jornada', 'jornadas')}</span></div>
       <div class="proj-meta">${fmtMin(p.trabajadas)} trabajadas</div>
@@ -313,23 +443,31 @@ function vResumen() {
 
   return `
   <h1 class="page-title">Resumen</h1>
+  <div class="cols"><div class="col fija">
   ${barraPeriodo()}
   ${selectorMes(label)}
-  <section class="stats six" aria-label="Totales">
+  <section class="stats six con-lead" aria-label="Totales">
+    <div class="stat lead">
+      <span class="stat-l">Horas acumuladas</span>
+      <span class="stat-v ${r.acumulada ? 'good' : ''}">${fmtMin(r.acumulada)}</span>
+      ${filaDias(r, diaMin)}
+      <span class="stat-n">${r.acumulada >= diaMin && diaMin ? `Dan para <b>${plural(Math.floor(r.acumulada / diaMin), 'día libre', 'días libres')}</b>${r.acumulada % diaMin ? ` y ${fmtMin(r.acumulada % diaMin)}` : ''}${r.diasLibres ? `. Has librado <b>${plural(r.diasLibres, 'día', 'días')}</b> (anillo tachado)` : ''}.` : `Cada ${fmtMin(diaMin)} acumuladas son un día libre.${r.diasLibres ? ` Has librado <b>${plural(r.diasLibres, 'día', 'días')}</b> (anillo tachado).` : ''}`}</span>
+    </div>
     ${stat('Jornadas', r.dias)}
     ${stat('Horas trabajadas', fmtMin(r.trabajadas))}
-    ${stat('Horas acumuladas', fmtMin(r.acumulada), r.acumulada ? 'good' : '')}
     ${stat('Días librados', `${r.diasLibres}<small>${r.librado ? ` · ${fmtMin(r.librado)}` : ''}</small>`)}
     ${stat('Extra cobrada', fmtMin(r.extraCobrada), r.extraCobrada ? 'paid' : '')}
     ${stat('Extra sin cobrar', fmtMin(r.extraPendiente), r.extraPendiente ? 'extra' : '')}
     ${r.cargas || r.descargas || r.jefes || r.bonus ? stat('Cargas y descargas', `${r.cargas} y ${r.descargas}`) + stat(`Bonus${r.jefes ? ` · ${plural(r.jefes, 'día', 'días')} de jefe` : ''}`, euros(r.bonus), r.bonus ? 'good' : '') : ''}
   </section>
   ${r.extra ? `<div class="actions"><button type="button" class="btn" data-action="extras">${ico('check')}Apuntar horas extra cobradas</button></div>` : ''}
+  </div><div class="col">
   <div class="sec-head"><h2>Por proyecto</h2></div>
-  ${r.proyectos.length ? `<ul class="list projs">${proyectos}</ul>` : '<p class="empty-line">Sin jornadas en este periodo.</p>'}
+  ${r.proyectos.length ? `<ul class="list projs">${proyectos}</ul>` : `<div class="empty">${ico('sheet')}<p>Sin rodaje en este periodo. Aquí verás las horas de cada proyecto.</p></div>`}
   <div class="actions">
     <button type="button" class="btn" data-action="csv" data-prefijo="${prefijo}">${ico('sheet')}Exportar a Excel (${esc(label)})</button>
-  </div>`;
+  </div>
+  </div></div>`;
 }
 
 function chipGroup(name, opciones, actual, label) {
@@ -363,15 +501,20 @@ function vAjustes() {
 
   return `
   <h1 class="page-title">Ajustes</h1>
+  <nav class="chip-bar indice" aria-label="Ir a una sección de Ajustes">
+    ${[['perfiles', 'Perfiles'], ['pantalla', 'Pantalla'], ['tipos', 'Tipos de jornada'], ['horas', 'Horas'], ['excel', 'Excel'], ['carga', 'Carga y descarga'], ['copia', 'Copia']]
+      .map(([id, n]) => `<button type="button" class="chip-btn" data-sec="sec-${id}">${n}</button>`).join('')}
+  </nav>
+  <div class="cols"><div class="col">
 
   ${nube.disponible() ? `<h2>Nube</h2><div id="nube-sec">${contenidoNube()}</div>` : ''}
 
-  <h2>Perfiles</h2>
+  <h2 id="sec-perfiles">Perfiles</h2>
   <p class="help">Cada perfil lleva sus propias jornadas y ajustes: otra persona, otro trabajo o uno de pruebas para trastear sin tocar tus datos.</p>
   <div class="group">${listaPerfiles}</div>
   <button type="button" class="btn" data-action="nuevo-perfil">${ico('plus')}Crear perfil</button>
 
-  <h2>Pantalla</h2>
+  <h2 id="sec-pantalla">Pantalla</h2>
   <div class="group">
     <div class="setting"><span class="setting-l">Tamaño de letra</span>
       ${chipGroup('tamanoLetra', [['normal', 'Normal'], ['grande', 'Grande'], ['muy-grande', 'Muy grande']], s.tamanoLetra || 'normal', 'Tamaño de letra')}</div>
@@ -379,12 +522,13 @@ function vAjustes() {
       ${chipGroup('tema', [['auto', 'Automático'], ['claro', 'Claro'], ['oscuro', 'Oscuro']], s.tema || 'auto', 'Tema')}</div>
   </div>
 
-  <h2>Tipos de jornada</h2>
+  <h2 id="sec-tipos">Tipos de jornada</h2>
   <p class="help">Lo que se rellena por defecto al añadir una jornada. Cambiarlo no altera las jornadas que ya has guardado.</p>
   ${tipos}
   <button type="button" class="btn" data-action="nuevo-tipo">${ico('plus')}Añadir tipo de jornada</button>
 
-  <h2>Horas acumuladas y extra</h2>
+  </div><div class="col">
+  <h2 id="sec-horas">Horas acumuladas y extra</h2>
   <div class="group fields">
     <label for="set-dia">Horas para librar un día<input id="set-dia" type="number" inputmode="decimal" step="0.5" min="1" data-set="horasDiaLibre" value="${s.horasDiaLibre}"></label>
     <label for="set-saldo">Horas que ya tenías acumuladas<input id="set-saldo" type="number" inputmode="decimal" step="0.25" data-set="saldoInicial" value="${s.saldoInicial}">
@@ -398,13 +542,13 @@ function vAjustes() {
       <span>Si una jornada acaba antes de lo previsto, acumular solo lo que se trabajó de más</span></label>
   </div>
 
-  <h2>Traer las horas del Excel</h2>
+  <h2 id="sec-excel">Traer las horas del Excel</h2>
   <p class="help">Elige el Excel donde llevabas la jornada (una hoja por mes) y la app apunta sola todos los días. Antes de guardar nada te enseña lo que ha encontrado.</p>
   <div class="actions">
     <label class="btn" for="excel">${ico('sheet')}Importar Excel<input id="excel" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-action="excel" hidden></label>
   </div>
 
-  <h2>Carga, descarga y jefe</h2>
+  <h2 id="sec-carga">Carga, descarga y jefe</h2>
   <p class="help">Lo que se aplica al marcar «Carga», «Descarga» o «Jefe» en una jornada. En la carga sales más tarde y ese rato va a horas extra; en la descarga entras antes, ese rato se acumula y te dan un bonus; si sustituyes al jefe, te dan otro bonus.</p>
   <div class="group fields two">
     <label for="set-carga">Carga: extra (min)<input id="set-carga" type="number" inputmode="numeric" step="5" min="0" data-set="cargaMin" value="${s.cargaMin}"></label>
@@ -413,7 +557,7 @@ function vAjustes() {
     <label for="set-jefe">Jefe: bonus (€)<input id="set-jefe" type="number" inputmode="decimal" step="any" min="0" data-set="jefeBonus" value="${s.jefeBonus}"></label>
   </div>
 
-  <h2>Copia de seguridad</h2>
+  <h2 id="sec-copia">Copia de seguridad</h2>
   <p class="help">${nube.vinculado(perfiles.activo)
     ? 'Tus horas se guardan en este dispositivo y en la nube. Aun así, puedes exportar una copia de vez en cuando.'
     : `Tus datos se guardan solo en este dispositivo. Exporta una copia de vez en cuando${nube.disponible() ? '' : ', y úsala para pasar tus horas del iPhone al ordenador'}.`}</p>
@@ -421,9 +565,11 @@ function vAjustes() {
     <button type="button" class="btn" data-action="exportar">${ico('down')}Exportar copia</button>
     <label class="btn" for="importar">${ico('up')}Importar copia<input id="importar" type="file" accept="application/json,.json" data-action="importar" hidden></label>
   </div>
-  <div class="actions">
+  <div class="peligro">
+    <p class="help flush">Borra todas las jornadas y ajustes de este perfil. No se puede deshacer: exporta antes una copia.</p>
     <button type="button" class="btn danger" data-action="borrar-todo">${ico('trash')}Borrar todos los datos</button>
   </div>
+  </div></div>
   <p class="help center">${plural(state.registros.length, 'registro guardado', 'registros guardados')}${perfiles.lista.length > 1 ? ` en «${esc(perfilActivo().nombre)}»` : ''} · Versión ${VERSION}</p>`;
 }
 
@@ -431,6 +577,7 @@ const VISTAS = { inicio: vInicio, registro: vRegistro, resumen: vResumen, ajuste
 
 function render() {
   aplicarApariencia();
+  document.body.dataset.tab = tab;
   app.innerHTML = VISTAS[tab]();
   const bp = $('#btn-perfil');
   bp.hidden = perfiles.lista.length < 2;
@@ -443,6 +590,8 @@ function render() {
     else b.removeAttribute('aria-current');
   });
   moverLente();
+  const bv = resumenBolsa(state.registros, S());
+  bolsaVista = { dias: bv.diasDisponibles, resto: bv.resto };
 }
 
 /** Coloca la "lente" de cristal sobre la pestaña activa (se desliza gracias a la transición CSS). */
@@ -463,10 +612,15 @@ function moverLente(forzar) {
 addEventListener('resize', () => moverLente(true));
 document.fonts?.ready.then(() => moverLente(true));
 
+const sinMovimiento = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+
 function irA(t) {
+  const cambia = t !== tab;
   tab = t;
   render();
   window.scrollTo(0, 0);
+  // La vista nueva entra subiendo un poco, para que el cambio de pestaña no sea un corte seco.
+  if (cambia && !sinMovimiento()) app.animate([{ opacity: 0, transform: 'translateY(0.75rem)' }, { opacity: 1, transform: 'none' }], { duration: 240, easing: 'cubic-bezier(.2,.8,.2,1)' });
 }
 
 /* ---------- Formularios (hoja) ---------- */
@@ -495,12 +649,12 @@ function abrirJornada(reg) {
       ${S().tipos.map((t, i) => `<label class="chip-btn"><input type="radio" name="tipoId" value="${esc(t.id)}" ${t.id === r.tipoId ? 'checked' : ''}><span><i class="dot" style="--tile:var(--t${i % 5})"></i>${esc(t.nombre)}</span></label>`).join('')}
       ${!tipoDe(r.tipoId) ? `<label class="chip-btn"><input type="radio" name="tipoId" value="${esc(r.tipoId)}" checked><span>${esc(r.tipoNombre || 'Otro')}</span></label>` : ''}
     </div>
-    <div class="chip-bar wrap" role="group" aria-label="Carga, descarga y jefe">
+    <div class="chip-bar wrap fila" role="group" aria-label="Carga, descarga y jefe">
       <label class="chip-btn"><input type="checkbox" name="carga" ${r.carga ? 'checked' : ''}><span>Carga <small>+${fmtMin(S().cargaMin)} extra</small></span></label>
       <label class="chip-btn"><input type="checkbox" name="descarga" ${r.descarga ? 'checked' : ''}><span>Descarga <small>+${fmtMin(S().descargaMin)} acumulada${Number(S().descargaBonus) ? ` y ${euros(S().descargaBonus)}` : ''}</small></span></label>
       <label class="chip-btn"><input type="checkbox" name="jefe" ${r.jefe ? 'checked' : ''}><span>Jefe <small>+${euros(S().jefeBonus)}</small></span></label>
     </div>
-    <div class="fields two">
+    <div class="fields two duo">
       <label for="j-fecha">Fecha<input id="j-fecha" type="date" name="fecha" value="${esc(r.fecha)}" required></label>
       <label for="j-proyecto">Proyecto<input id="j-proyecto" name="proyecto" list="dl-proyectos" value="${esc(r.proyecto)}" placeholder="Serie, anuncio…" autocomplete="off"></label>
     </div>
@@ -1048,6 +1202,8 @@ app.addEventListener('click', (e) => {
     if (reg) (reg.kind === 'libre' ? abrirLibre : reg.kind === 'ajuste' ? abrirAjuste : abrirJornada)(reg);
     return;
   }
+  const sec = e.target.closest('[data-sec]');
+  if (sec) return document.getElementById(sec.dataset.sec)?.scrollIntoView({ behavior: sinMovimiento() ? 'auto' : 'smooth', block: 'start' });
   const ir = e.target.closest('[data-ir]');
   if (ir) return irA(ir.dataset.ir);
   const m = e.target.closest('[data-mes]');

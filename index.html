@@ -8,13 +8,24 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Jornada">
-  <title>Jornada</title>
+  <title>Jornada · control de horas de rodaje</title>
+  <meta name="description" content="Apunta tus jornadas de rodaje y mira las horas acumuladas, los días libres que te deben y las horas extra sin cobrar. Funciona sin conexión.">
+  <link rel="canonical" href="https://llex44.github.io/jornada/">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="es_ES">
+  <meta property="og:site_name" content="Jornada">
+  <meta property="og:title" content="Jornada · control de horas de rodaje">
+  <meta property="og:description" content="Tus jornadas, las horas acumuladas para librar y las horas extra sin cobrar, siempre a mano y sin conexión.">
+  <meta property="og:url" content="https://llex44.github.io/jornada/">
+  <meta property="og:image" content="https://llex44.github.io/jornada/icons/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Jornada: horas acumuladas y días libres de un vistazo">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="icon" href="icons/icon-192.png">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400..800&display=swap">
+  <link rel="preload" href="fonts/atkinson-next.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="styles.css">
   <script>
     // Aplica tema y tamaño de letra antes de pintar, para que no parpadee.
@@ -27,16 +38,30 @@
       if (s.tamanoLetra) document.documentElement.dataset.size = s.tamanoLetra;
     } catch {}
   </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    "name": "Jornada",
+    "url": "https://llex44.github.io/jornada/",
+    "description": "Control de jornadas de rodaje: horas acumuladas para librar, días libres y horas extra sin cobrar.",
+    "applicationCategory": "BusinessApplication",
+    "operatingSystem": "iOS, Android, macOS, Windows",
+    "inLanguage": "es",
+    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "EUR" }
+  }
+  </script>
 </head>
-<body>
+<body data-tab="inicio">
+  <a class="skip" href="#app">Saltar al contenido</a>
   <header class="top">
     <div class="brand">
       <img src="icons/icon-192.png" alt="" width="32" height="32">
       <span>Jornada</span>
     </div>
-    <button class="perfil-btn" id="btn-perfil" type="button" hidden></button>
+    <button class="perfil-btn" id="btn-perfil" type="button" aria-label="Cambiar de perfil" hidden></button>
     <button class="btn primary compact" id="btn-add" type="button">
-      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      <svg class="ico ico-plus" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
       <span>Añadir</span>
     </button>
   </header>
@@ -61,7 +86,13 @@
     </button>
   </nav>
 
-  <main id="app" tabindex="-1"></main>
+  <main id="app" tabindex="-1">
+    <h1 class="page-title">Jornada</h1>
+    <p class="help flush">Control de jornadas de rodaje: horas acumuladas para librar, días libres y horas extra sin cobrar.</p>
+    <p class="help flush">Apunta cada día la hora de entrada, la de salida y la comida. La app calcula las horas trabajadas, lo que acumulas para librar y las horas extra, y te avisa de cuánto te falta para el siguiente día libre.</p>
+    <p class="help flush">Incluye el parte semanal con las columnas de la hoja de producción, el resumen por proyecto y la importación del Excel de control de jornada. Funciona sin conexión y tus datos se quedan en tu dispositivo.</p>
+    <noscript><p class="help flush">Esta app necesita JavaScript para funcionar. Actívalo en tu navegador y vuelve a cargar la página.</p></noscript>
+  </main>
 
   <dialog id="sheet" aria-labelledby="sheet-title"></dialog>
   <div id="toast" role="status" aria-live="polite"></div>

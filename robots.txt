@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://llex44.github.io/jornada/sitemap.xml
