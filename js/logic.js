@@ -9,6 +9,7 @@ export const DEFAULT_SETTINGS = {
   descargaBonus: 20, // euros de bonus por descarga
   jefeBonus: 50, // euros de bonus por sustituir al jefe ese día
   prorratearJornadaCorta: false, // si acabas antes de lo previsto, ¿acumulas solo lo trabajado?
+  plantillas: [], // jornadas especiales guardadas para reutilizarlas
   tipos: [
     { id: 'normal', nombre: 'Normal', horas: 9, comidaMin: 60, acumula: 1 },
     { id: 'exteriores', nombre: 'Exteriores', horas: 10, comidaMin: 60, acumula: 2 },
@@ -47,6 +48,7 @@ export function minutosTrabajados(j) {
  * - extra: lo trabajado por encima de lo previsto (respetando la fracción mínima).
  */
 export function calcularJornada(j, settings = DEFAULT_SETTINGS) {
+  settings = ajustesDeJornada(j, settings);
   const trabajadas = minutosTrabajados(j);
   const previstas = Math.round((Number(j.horasPrevistas) || 0) * 60);
   const acumulaMax = Math.round((Number(j.acumula) || 0) * 60);
@@ -65,6 +67,54 @@ export function calcularJornada(j, settings = DEFAULT_SETTINGS) {
 
   const deficit = Math.max(0, previstas - trabajadas);
   return { trabajadas, previstas, extra, acumulada, deficit };
+}
+
+/* ---------- Jornada especial y plantillas ---------- */
+
+/** Valores de Ajustes que una jornada especial puede cambiar solo para ese día. */
+export const PARAMS_ESPECIAL = ['cargaMin', 'descargaMin', 'descargaBonus', 'jefeBonus', 'fraccionExtraMin', 'prorratearJornadaCorta'];
+
+/** Lo que guarda una plantilla de una jornada (todo menos la fecha, el proyecto y el id). */
+export const CAMPOS_PLANTILLA = [
+  'tipoId', 'tipoNombre', 'inicio', 'fin', 'comidaMin', 'horasPrevistas', 'acumula', 'extraManual',
+  'extraPagada', 'carga', 'descarga', 'jefe', 'bonus', 'notas',
+];
+
+/** Ajustes con los que se calcula una jornada: los generales, cambiados por los de la jornada si es especial. */
+export function ajustesDeJornada(j, settings = DEFAULT_SETTINGS) {
+  const e = j?.especial;
+  if (!e || typeof e !== 'object') return settings;
+  const s = { ...settings };
+  for (const k of PARAMS_ESPECIAL) if (e[k] != null && e[k] !== '') s[k] = e[k];
+  return s;
+}
+
+/** Crea una plantilla a partir de una jornada. */
+export function plantillaDeJornada(j, nombre, id = nuevoId()) {
+  const p = { id, nombre: String(nombre || '').trim() || 'Jornada especial' };
+  for (const k of CAMPOS_PLANTILLA) if (j[k] !== undefined) p[k] = j[k];
+  p.especial = { ...(j.especial || {}) };
+  return p;
+}
+
+const mismoNombre = (a, b) => String(a || '').trim().toLocaleLowerCase('es') === String(b || '').trim().toLocaleLowerCase('es');
+
+/** Añade la plantilla a la lista; si ya hay una con el mismo nombre, la sustituye (y conserva su id). */
+export function guardarPlantilla(lista, p) {
+  const l = Array.isArray(lista) ? lista : [];
+  const i = l.findIndex((x) => mismoNombre(x.nombre, p.nombre));
+  if (i < 0) return { lista: [...l, p], reemplazada: false };
+  const nueva = { ...p, id: l[i].id };
+  return { lista: l.map((x, n) => (n === i ? nueva : x)), reemplazada: true };
+}
+
+/** Rellena una jornada con lo que tiene la plantilla. La fecha, el proyecto y el id de `base` se quedan. */
+export function aplicarPlantilla(p, base = {}) {
+  const r = { ...base };
+  for (const k of CAMPOS_PLANTILLA) if (p[k] !== undefined) r[k] = structuredClone(p[k]);
+  r.especial = { ...(p.especial || {}) };
+  r.plantilla = p.nombre;
+  return r;
 }
 
 /** Estado de la bolsa de horas para librar. */
@@ -213,7 +263,7 @@ export function aCSV(registros, settings, prefijo) {
         r.fecha, r.tipoNombre || tipos.get(r.tipoId) || '', r.proyecto || '', r.inicio, r.fin, r.comidaMin,
         minADecimal(c.trabajadas), minADecimal(c.previstas), minADecimal(c.extra), r.extraPagada ? 'Sí' : 'No',
         minADecimal(c.acumulada), '', r.notas || '',
-        [r.carga && 'Carga', r.descarga && 'Descarga', r.jefe && 'Jefe'].filter(Boolean).join(' + '), r.bonus ? String(r.bonus).replace('.', ',') : '',
+        [r.carga && 'Carga', r.descarga && 'Descarga', r.jefe && 'Jefe', r.especial && `Especial${r.plantilla ? ` (${r.plantilla})` : ''}`].filter(Boolean).join(' + '), r.bonus ? String(r.bonus).replace('.', ',') : '',
       ]);
     }
   }
