@@ -7,7 +7,7 @@ import { cargar, guardar, normalizar, pedirPersistencia, cargarPerfiles, guardar
 import * as nube from './nube.js';
 
 /** Sube este número junto con CACHE en sw.js: se ve al final de Ajustes para saber qué versión hay instalada. */
-const VERSION = 14;
+const VERSION = 15;
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -41,6 +41,8 @@ const euros = (n) => `${String(Math.round((Number(n) || 0) * 100) / 100).replace
 const dec = (min) => (Math.round((min / 60) * 10) / 10).toString().replace('.', ',');
 
 /* ---------- Iconos ---------- */
+/** Logo «G» de Google para el botón de entrar (colores oficiales). */
+const GOOGLE_G = '<svg class="ico g-logo" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>';
 const ICON = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   prev: '<path d="M14.5 6 8.5 12l6 6"/>',
@@ -1199,7 +1201,10 @@ function abrirCuenta() {
   sheet.innerHTML = `<form method="dialog" class="sheet-form" id="f-nube" novalidate>
     <div class="grabber" aria-hidden="true"></div>
     <div class="sheet-head"><h3 id="sheet-title">Tu cuenta</h3><button type="button" class="link" data-close>Cancelar</button></div>
-    <p class="help flush">Entra con la misma cuenta en el iPhone y en el ordenador y verás las mismas horas en los dos. Si es la primera vez, pulsa «Crear cuenta».</p>
+    <p class="help flush">Entra con la misma cuenta en el iPhone y en el ordenador y verás las mismas horas en los dos.</p>
+    <button type="button" class="btn btn-google" id="n-google">${GOOGLE_G}<span>Continuar con Google</span></button>
+    <p class="separador" aria-hidden="true"><span>o con tu email</span></p>
+    <p class="help flush">Si es la primera vez con email, pulsa «Crear cuenta».</p>
     <label for="n-email">Email<input id="n-email" type="email" name="email" autocomplete="username" autocapitalize="off" spellcheck="false" inputmode="email" required></label>
     <label for="n-clave">Contraseña<input id="n-clave" type="password" name="clave" autocomplete="current-password" minlength="6" required>
       <small>Mínimo 6 caracteres.</small></label>
@@ -1214,6 +1219,21 @@ function abrirCuenta() {
   const f = $('#f-nube');
   const error = (t) => ($('#n-error', f).textContent = t || '');
   $('#n-ver', f).addEventListener('change', (e) => (f.clave.type = e.target.checked ? 'text' : 'password'));
+  $('#n-google', f).addEventListener('click', async (e) => {
+    const b = e.currentTarget;
+    const botones = $$('.btn', f);
+    botones.forEach((x) => (x.disabled = true));
+    $('span', b).textContent = 'Abriendo Google…';
+    error('');
+    try {
+      await nube.entrarConGoogle();
+      if (sheet.open && $('#f-nube', sheet)) sheet.close();
+    } catch (err) {
+      if (!nube.cancelado(err)) error(nube.mensajeError(err));
+      botones.forEach((x) => (x.disabled = false));
+      $('span', b).textContent = 'Continuar con Google';
+    }
+  });
   $('#n-olvido', f).addEventListener('click', async () => {
     if (!f.email.value.trim()) return error('Escribe tu email arriba y vuelve a pulsar.');
     try {
