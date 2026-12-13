@@ -6,7 +6,7 @@ import { cargar, guardar, normalizar, pedirPersistencia, cargarPerfiles, guardar
 import * as nube from './nube.js';
 
 /** Sube este número junto con CACHE en sw.js: se ve al final de Ajustes para saber qué versión hay instalada. */
-const VERSION = 9;
+const VERSION = 12;
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
