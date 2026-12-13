@@ -48,7 +48,6 @@ export function minutosTrabajados(j) {
  * - extra: lo trabajado por encima de lo previsto (respetando la fracción mínima).
  */
 export function calcularJornada(j, settings = DEFAULT_SETTINGS) {
-  settings = ajustesDeJornada(j, settings);
   const trabajadas = minutosTrabajados(j);
   const previstas = Math.round((Number(j.horasPrevistas) || 0) * 60);
   const acumulaMax = Math.round((Number(j.acumula) || 0) * 60);
@@ -69,31 +68,18 @@ export function calcularJornada(j, settings = DEFAULT_SETTINGS) {
   return { trabajadas, previstas, extra, acumulada, deficit };
 }
 
-/* ---------- Jornada especial y plantillas ---------- */
+/* ---------- Jornada especial y plantillas ----------
+ * Una jornada especial lleva escritas a mano las horas citadas, las acumuladas, las extra y el bonus,
+ * sin carga, descarga ni jefe. Se puede guardar como plantilla con nombre para repetirla otro día.
+ */
 
-/** Valores de Ajustes que una jornada especial puede cambiar solo para ese día. */
-export const PARAMS_ESPECIAL = ['cargaMin', 'descargaMin', 'descargaBonus', 'jefeBonus', 'fraccionExtraMin', 'prorratearJornadaCorta'];
-
-/** Lo que guarda una plantilla de una jornada (todo menos la fecha, el proyecto y el id). */
-export const CAMPOS_PLANTILLA = [
-  'tipoId', 'tipoNombre', 'inicio', 'fin', 'comidaMin', 'horasPrevistas', 'acumula', 'extraManual',
-  'extraPagada', 'carga', 'descarga', 'jefe', 'bonus', 'notas',
-];
-
-/** Ajustes con los que se calcula una jornada: los generales, cambiados por los de la jornada si es especial. */
-export function ajustesDeJornada(j, settings = DEFAULT_SETTINGS) {
-  const e = j?.especial;
-  if (!e || typeof e !== 'object') return settings;
-  const s = { ...settings };
-  for (const k of PARAMS_ESPECIAL) if (e[k] != null && e[k] !== '') s[k] = e[k];
-  return s;
-}
+/** Lo que guarda una plantilla (todo menos la fecha, el proyecto y el id). */
+export const CAMPOS_PLANTILLA = ['tipoId', 'tipoNombre', 'inicio', 'fin', 'comidaMin', 'horasPrevistas', 'acumula', 'extraManual', 'bonus', 'notas'];
 
 /** Crea una plantilla a partir de una jornada. */
 export function plantillaDeJornada(j, nombre, id = nuevoId()) {
   const p = { id, nombre: String(nombre || '').trim() || 'Jornada especial' };
   for (const k of CAMPOS_PLANTILLA) if (j[k] !== undefined) p[k] = j[k];
-  p.especial = { ...(j.especial || {}) };
   return p;
 }
 
@@ -111,9 +97,9 @@ export function guardarPlantilla(lista, p) {
 /** Rellena una jornada con lo que tiene la plantilla. La fecha, el proyecto y el id de `base` se quedan. */
 export function aplicarPlantilla(p, base = {}) {
   const r = { ...base };
-  for (const k of CAMPOS_PLANTILLA) if (p[k] !== undefined) r[k] = structuredClone(p[k]);
-  r.especial = { ...(p.especial || {}) };
-  r.plantilla = p.nombre;
+  for (const k of CAMPOS_PLANTILLA) if (p[k] !== undefined) r[k] = p[k];
+  r.extraManual = Math.max(0, Number(r.extraManual) || 0);
+  Object.assign(r, { carga: false, descarga: false, jefe: false, especial: true, plantilla: p.nombre });
   return r;
 }
 

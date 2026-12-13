@@ -1,103 +1,69 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  calcularJornada, ajustesDeJornada, plantillaDeJornada, guardarPlantilla, aplicarPlantilla,
-  resumenPeriodo, aCSV, DEFAULT_SETTINGS, PARAMS_ESPECIAL,
-} from '../js/logic.js';
+import { calcularJornada, plantillaDeJornada, guardarPlantilla, aplicarPlantilla, resumenPeriodo, aCSV, DEFAULT_SETTINGS } from '../js/logic.js';
 import { normalizar } from '../js/store.js';
 
 const S = DEFAULT_SETTINGS;
 const normal = (o = {}) => ({ kind: 'jornada', fecha: '2026-12-10', tipoId: 'normal', inicio: '08:00', fin: '18:00', comidaMin: 60, horasPrevistas: 9, acumula: 1, ...o });
+const especial = (o = {}) => normal({ especial: true, horasPrevistas: 10, acumula: 3, extraManual: 1.5, bonus: 120, ...o });
 
-test('una jornada sin «especial» usa los ajustes generales', () => {
-  assert.equal(ajustesDeJornada(normal(), S), S);
-  assert.equal(ajustesDeJornada(normal({ especial: null }), S), S);
+test('una jornada especial cuenta las horas y el bonus que se escriben', () => {
+  const c = calcularJornada(especial(), S);
+  assert.equal(c.previstas, 600);
+  assert.equal(c.acumulada, 180);
+  assert.equal(c.extra, 90, 'manda la extra escrita, no la calculada');
 });
 
-test('una jornada especial cambia solo sus parámetros, no los ajustes', () => {
-  const j = normal({ especial: { cargaMin: 60, jefeBonus: 80, fraccionExtraMin: 30 } });
-  const s = ajustesDeJornada(j, S);
-  assert.equal(s.cargaMin, 60);
-  assert.equal(s.jefeBonus, 80);
-  assert.equal(s.descargaMin, S.descargaMin);
-  assert.equal(S.cargaMin, 30, 'los ajustes generales no se tocan');
+test('una jornada especial con 0 extra no calcula extra aunque se salga tarde', () => {
+  assert.equal(calcularJornada(especial({ fin: '22:00', extraManual: 0 }), S).extra, 0);
 });
 
-test('la fracción de extra de una jornada especial manda sobre la general', () => {
-  const fin = '20:20'; // 2h 20m de extra
-  assert.equal(calcularJornada(normal({ fin }), S).extra, 140);
-  assert.equal(calcularJornada(normal({ fin, especial: { fraccionExtraMin: 60 } }), S).extra, 120);
-  // Y al revés: en Ajustes cuentan horas completas, pero ese día se cuenta al minuto.
-  assert.equal(calcularJornada(normal({ fin, especial: { fraccionExtraMin: 0 } }), { ...S, fraccionExtraMin: 60 }).extra, 140);
-});
-
-test('prorratear solo en la jornada especial', () => {
-  const corta = normal({ fin: '17:00' }); // 8h trabajadas de 9 citadas
-  assert.equal(calcularJornada(corta, S).acumulada, 60);
-  assert.equal(calcularJornada({ ...corta, especial: { prorratearJornadaCorta: true } }, S).acumulada, 0);
-});
-
-test('acumuladas, extra y bonus de una jornada especial cuentan en el resumen', () => {
-  const regs = [
-    normal(),
-    normal({ fecha: '2026-12-11', fin: '21:00', horasPrevistas: 10, acumula: 3, extraManual: 1.5, bonus: 120, especial: { jefeBonus: 120 }, jefe: true }),
-  ];
-  const r = resumenPeriodo(regs, S, '2026-12');
+test('las jornadas especiales suman en el resumen del mes', () => {
+  const r = resumenPeriodo([normal(), especial({ fecha: '2026-12-11' })], S, '2026-12');
   assert.equal(r.acumulada, 60 + 180);
   assert.equal(r.extra, 90);
   assert.equal(r.bonus, 120);
 });
 
-test('plantilla: guarda todo menos fecha, proyecto e id', () => {
-  const j = normal({ id: 'x1', proyecto: 'Serie', inicio: '20:00', fin: '07:00', carga: true, bonus: 50, notas: 'Noche', especial: { cargaMin: 45 } });
-  const p = plantillaDeJornada(j, '  Noche  ', 'p1');
-  assert.equal(p.id, 'p1');
-  assert.equal(p.nombre, 'Noche');
-  assert.equal(p.inicio, '20:00');
-  assert.equal(p.fin, '07:00');
-  assert.equal(p.carga, true);
-  assert.equal(p.bonus, 50);
-  assert.deepEqual(p.especial, { cargaMin: 45 });
-  assert.equal(p.fecha, undefined);
-  assert.equal(p.proyecto, undefined);
-  assert.equal(p.kind, undefined);
-  // Cambiar la jornada después no cambia la plantilla.
-  j.especial.cargaMin = 90;
-  assert.equal(p.especial.cargaMin, 45);
+test('plantilla: guarda horas, bonus, entrada y salida, pero no fecha, proyecto ni carga', () => {
+  const p = plantillaDeJornada(especial({ id: 'x1', proyecto: 'Serie', inicio: '20:00', fin: '07:00', carga: true, notas: 'Noche' }), '  Noche  ', 'p1');
+  assert.deepEqual(p, {
+    id: 'p1', nombre: 'Noche', tipoId: 'normal', inicio: '20:00', fin: '07:00', comidaMin: 60,
+    horasPrevistas: 10, acumula: 3, extraManual: 1.5, bonus: 120, notas: 'Noche',
+  });
 });
 
 test('guardar una plantilla con el mismo nombre la sustituye y mantiene su id', () => {
-  let { lista, reemplazada } = guardarPlantilla([], plantillaDeJornada(normal(), 'Festivo', 'a'));
+  let { lista, reemplazada } = guardarPlantilla([], plantillaDeJornada(especial(), 'Festivo', 'a'));
   assert.equal(reemplazada, false);
-  ({ lista } = guardarPlantilla(lista, plantillaDeJornada(normal(), 'Noche', 'b')));
-  ({ lista, reemplazada } = guardarPlantilla(lista, plantillaDeJornada(normal({ acumula: 4 }), 'festivo', 'c')));
+  ({ lista } = guardarPlantilla(lista, plantillaDeJornada(especial(), 'Noche', 'b')));
+  ({ lista, reemplazada } = guardarPlantilla(lista, plantillaDeJornada(especial({ acumula: 4 }), 'festivo', 'c')));
   assert.equal(reemplazada, true);
   assert.equal(lista.length, 2);
   assert.equal(lista[0].id, 'a');
   assert.equal(lista[0].acumula, 4);
-  assert.equal(guardarPlantilla(undefined, plantillaDeJornada(normal(), 'X')).lista.length, 1);
+  assert.equal(guardarPlantilla(undefined, plantillaDeJornada(especial(), 'X')).lista.length, 1);
 });
 
-test('aplicar una plantilla conserva fecha, proyecto e id, y marca la jornada como especial', () => {
-  const p = plantillaDeJornada(normal({ inicio: '20:00', fin: '07:00', acumula: 3, jefe: true, bonus: 80, especial: { jefeBonus: 80 } }), 'Noche', 'p1');
-  const base = normal({ id: 'r9', fecha: '2026-12-24', proyecto: 'Anuncio', acumula: 1 });
-  const r = aplicarPlantilla(p, base);
+test('aplicar una plantilla conserva fecha, proyecto e id, y deja la jornada como especial', () => {
+  const p = plantillaDeJornada(especial({ inicio: '20:00', fin: '07:00', extraManual: null }), 'Noche', 'p1');
+  const r = aplicarPlantilla(p, normal({ id: 'r9', fecha: '2026-12-24', proyecto: 'Anuncio', carga: true, jefe: true }));
   assert.equal(r.id, 'r9');
   assert.equal(r.fecha, '2026-12-24');
   assert.equal(r.proyecto, 'Anuncio');
   assert.equal(r.inicio, '20:00');
   assert.equal(r.acumula, 3);
-  assert.equal(r.bonus, 80);
+  assert.equal(r.bonus, 120);
+  assert.equal(r.extraManual, 0, 'sin extra en la plantilla = 0 extra');
+  assert.equal(r.especial, true);
+  assert.equal(r.carga, false);
+  assert.equal(r.jefe, false);
   assert.equal(r.plantilla, 'Noche');
-  assert.deepEqual(r.especial, { jefeBonus: 80 });
-  assert.notEqual(r.especial, p.especial, 'copia, no la misma referencia');
-  assert.equal(calcularJornada(r, S).acumulada, 180);
 });
 
 test('las plantillas viajan en la copia de seguridad', () => {
-  const p = plantillaDeJornada(normal({ especial: Object.fromEntries(PARAMS_ESPECIAL.map((k) => [k, 1])) }), 'Noche', 'p1');
-  const copia = JSON.stringify(normalizar({ settings: { plantillas: [p] }, registros: [] }));
-  const vuelta = normalizar(JSON.parse(copia));
+  const p = plantillaDeJornada(especial(), 'Noche', 'p1');
+  const vuelta = normalizar(JSON.parse(JSON.stringify(normalizar({ settings: { plantillas: [p] } }))));
   assert.deepEqual(vuelta.settings.plantillas, [p]);
 });
 
@@ -108,6 +74,5 @@ test('una copia antigua sin plantillas o con plantillas rotas no falla', () => {
 });
 
 test('el CSV marca las jornadas especiales', () => {
-  const csv = aCSV([normal({ especial: { cargaMin: 60 }, plantilla: 'Noche' })], S, '2026-12');
-  assert.match(csv, /Especial \(Noche\)/);
+  assert.match(aCSV([especial({ plantilla: 'Noche' })], S, '2026-12'), /Especial \(Noche\)/);
 });

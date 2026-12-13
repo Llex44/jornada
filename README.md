@@ -14,7 +14,7 @@ Funciona en iPhone y en el ordenador, sin conexión, sin cuentas y sin servidor.
 
 ## Parte semanal, Excel y perfiles
 
-- **Jornada especial**: al apuntar un día, marca «Jornada especial» para cambiar solo ese día las horas citadas y acumuladas, las extra (y cómo se cuentan), lo que valen carga, descarga y jefe, y el bonus. Con «Guardar plantilla» se queda guardada con un nombre para aplicarla otro día con un toque; se gestionan en Ajustes → Plantillas.
+- **Jornada especial**: al apuntar un día, marca «Jornada especial» y escribe tú las horas citadas, las acumuladas, las extra y el bonus en euros (sin carga, descarga ni jefe). Con «Guardar plantilla» se queda guardada con un nombre para aplicarla otro día con un toque; se gestionan en Ajustes → Plantillas.
 - **Resumen → Semana** muestra la semana con las columnas de la hoja de producción (inicio, fin, comida, realizadas, citadas, compensadas, acumuladas, extras) y el total, para copiarla tal cual.
 - **Ajustes → Importar Excel** lee el `.xlsx` de control de jornada (una hoja por mes) y apunta todos los días: jornadas, libranzas, festivos y vacaciones. Entiende las horas escritas como `19.3` (= 19:30), no duplica las semanas que caen entre dos meses y deja las horas acumuladas igual que la última hoja. Volver a importar sustituye lo importado antes y respeta lo apuntado a mano.
 - **Ajustes → Perfiles**: cada perfil (otra persona, otro trabajo, uno de pruebas) tiene sus propias jornadas y ajustes.
