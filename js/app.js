@@ -1386,7 +1386,7 @@ app.addEventListener('change', (e) => {
           persistir('Copia importada');
         }
       } catch {
-        toast('Ese archivo no es una copia de Jornada.', true);
+        toast('Ese archivo no es una copia de MiGaffer.', true);
       }
       el.value = '';
     });
