@@ -109,3 +109,22 @@ test('dos dispositivos con la misma cuenta acaban con las mismas horas', async (
   assert.equal(iphone.state.settings.horasDiaLibre, 7, 'el ajuste llega al otro dispositivo');
   assert.equal(iphone.state.settings.tema, 'auto', 'pero el tema es de cada dispositivo');
 });
+
+test('entrar con Google crea la cuenta y sube lo que hay en el dispositivo', async () => {
+  const fb = firebaseFalso();
+  const { d, hooks } = await dispositivo(fb, 'g1', [{ id: 'j9', kind: 'jornada', fecha: '2026-12-01', inicio: '08:00', fin: '18:00' }]);
+  d.usar();
+  await d.nube.activar('principal', hooks);
+  await d.nube.entrarConGoogle();
+  await new Promise((r) => setTimeout(r, 5));
+  await d.sync();
+  assert.ok(fb.docs.has('usuarios/u0/registros/j9'));
+  assert.equal(d.nube.getEstado().email, 'google@gmail.com');
+});
+
+test('cerrar la ventana de Google no se trata como un error', () => {
+  return import('../js/nube.js?d=g2').then((nube) => {
+    assert.equal(nube.cancelado({ code: 'auth/popup-closed-by-user' }), true);
+    assert.equal(nube.cancelado({ code: 'auth/popup-blocked' }), false);
+  });
+});
