@@ -1,6 +1,7 @@
 import {
   calcularJornada, resumenBolsa, resumenPeriodo, extraPendienteTotal, fmtMin, fechaISO, mesISO, moverMes,
   nuevoId, toMin, fromMin, aCSV, minutosTrabajados, parteSemanal, lunesDe, moverDia, extrasPorMes,
+  plantillaDeJornada, guardarPlantilla, aplicarPlantilla,
 } from './logic.js';
 import { cargar, guardar, normalizar, pedirPersistencia, cargarPerfiles, guardarPerfiles, borrarDatosPerfil } from './store.js';
 import * as nube from './nube.js';
@@ -173,6 +174,7 @@ function filaRegistro(r) {
         ${r.carga ? '<span class="chip">Carga</span>' : ''}
         ${r.descarga ? '<span class="chip">Descarga</span>' : ''}
         ${r.jefe ? '<span class="chip">Jefe</span>' : ''}
+        ${r.especial ? `<span class="chip especial">${esc(r.plantilla || 'Especial')}</span>` : ''}
         ${Number(r.bonus) ? `<span class="chip bonus">+${euros(r.bonus)}</span>` : ''}
         ${c.deficit ? `<span class="chip">${fmtMin(c.deficit)} menos</span>` : ''}
       </span>
@@ -499,10 +501,17 @@ function vAjustes() {
       ${perfiles.lista.length > 1 ? `<button type="button" class="link danger" data-action="borrar-perfil" data-id="${esc(p.id)}">Borrar</button>` : ''}
     </div>`).join('');
 
+  const listaPlantillas = s.plantillas.map((p) => `
+    <div class="perfil plantilla-fila">
+      <input class="tipo-nombre" value="${esc(p.nombre)}" data-plantilla-nombre="${esc(p.id)}" aria-label="Nombre de la plantilla">
+      <button type="button" class="link danger" data-action="borrar-plantilla" data-id="${esc(p.id)}">Borrar</button>
+    </div>
+    <p class="help flush">${esc(resumenPlantilla(p))}</p>`).join('');
+
   return `
   <h1 class="page-title">Ajustes</h1>
   <nav class="chip-bar indice" aria-label="Ir a una sección de Ajustes">
-    ${[['perfiles', 'Perfiles'], ['pantalla', 'Pantalla'], ['tipos', 'Tipos de jornada'], ['horas', 'Horas'], ['excel', 'Excel'], ['carga', 'Carga y descarga'], ['copia', 'Copia']]
+    ${[['perfiles', 'Perfiles'], ['pantalla', 'Pantalla'], ['tipos', 'Tipos de jornada'], ['plantillas', 'Plantillas'], ['horas', 'Horas'], ['excel', 'Excel'], ['carga', 'Carga y descarga'], ['copia', 'Copia']]
       .map(([id, n]) => `<button type="button" class="chip-btn" data-sec="sec-${id}">${n}</button>`).join('')}
   </nav>
   <div class="cols"><div class="col">
@@ -526,6 +535,12 @@ function vAjustes() {
   <p class="help">Lo que se rellena por defecto al añadir una jornada. Cambiarlo no altera las jornadas que ya has guardado.</p>
   ${tipos}
   <button type="button" class="btn" data-action="nuevo-tipo">${ico('plus')}Añadir tipo de jornada</button>
+
+  <h2 id="sec-plantillas">Plantillas de jornada especial</h2>
+  <p class="help">${s.plantillas.length
+    ? 'Se aplican desde «Nueva jornada». Para cambiar una, aplícala, cambia las horas o el bonus y guárdala con el mismo nombre.'
+    : 'Al añadir una jornada, marca «Jornada especial», escribe las horas y el bonus y pulsa «Guardar plantilla». Aquí verás las que guardes.'}</p>
+  ${s.plantillas.length ? `<div class="group">${listaPlantillas}</div>` : ''}
 
   </div><div class="col">
   <h2 id="sec-horas">Horas acumuladas y extra</h2>
@@ -638,8 +653,9 @@ function abrirJornada(reg) {
     fecha: fechaISO(), tipoId: tipo.id, proyecto: ult?.proyecto || '', inicio,
     fin: fromMin(toMin(inicio) + tipo.horas * 60 + tipo.comidaMin),
     comidaMin: tipo.comidaMin, horasPrevistas: tipo.horas, acumula: tipo.acumula, extraManual: null, extraPagada: false, notas: '',
-    carga: false, descarga: false, jefe: false, bonus: 0,
+    carga: false, descarga: false, jefe: false, bonus: 0, especial: false,
   };
+  const esp = !!r.especial;
   const proyectos = [...new Set(state.registros.map((x) => x.proyecto).filter(Boolean))];
 
   sheet.innerHTML = `<form method="dialog" class="sheet-form" id="f-jornada">
@@ -649,10 +665,14 @@ function abrirJornada(reg) {
       ${S().tipos.map((t, i) => `<label class="chip-btn"><input type="radio" name="tipoId" value="${esc(t.id)}" ${t.id === r.tipoId ? 'checked' : ''}><span><i class="dot" style="--tile:var(--t${i % 5})"></i>${esc(t.nombre)}</span></label>`).join('')}
       ${!tipoDe(r.tipoId) ? `<label class="chip-btn"><input type="radio" name="tipoId" value="${esc(r.tipoId)}" checked><span>${esc(r.tipoNombre || 'Otro')}</span></label>` : ''}
     </div>
-    <div class="chip-bar wrap fila" role="group" aria-label="Carga, descarga y jefe">
+    <div class="chip-bar wrap fila" id="fila-carga" role="group" aria-label="Carga, descarga y jefe" ${esp ? 'hidden' : ''}>
       <label class="chip-btn"><input type="checkbox" name="carga" ${r.carga ? 'checked' : ''}><span>Carga <small>+${fmtMin(S().cargaMin)} extra</small></span></label>
       <label class="chip-btn"><input type="checkbox" name="descarga" ${r.descarga ? 'checked' : ''}><span>Descarga <small>+${fmtMin(S().descargaMin)} acumulada${Number(S().descargaBonus) ? ` y ${euros(S().descargaBonus)}` : ''}</small></span></label>
       <label class="chip-btn"><input type="checkbox" name="jefe" ${r.jefe ? 'checked' : ''}><span>Jefe <small>+${euros(S().jefeBonus)}</small></span></label>
+    </div>
+    <div class="plantillas-bar" ${S().plantillas.length ? '' : 'hidden'}>
+      <span class="plantillas-l" id="pl-l">Plantillas</span>
+      <div class="chip-bar wrap" role="group" aria-labelledby="pl-l">${chipsPlantillas(r.plantilla)}</div>
     </div>
     <div class="fields two duo">
       <label for="j-fecha">Fecha<input id="j-fecha" type="date" name="fecha" value="${esc(r.fecha)}" required></label>
@@ -665,16 +685,21 @@ function abrirJornada(reg) {
       <label for="j-comida">Comida (min)<input id="j-comida" type="number" inputmode="numeric" name="comidaMin" step="5" min="0" value="${r.comidaMin}"></label>
     </div>
     <output class="result" id="preview" for="j-inicio j-fin j-comida"></output>
-    <details>
-      <summary>Horas citadas, acumuladas y extra de este día</summary>
+    <label class="check" for="j-especial"><input id="j-especial" type="checkbox" name="esEspecial" ${esp ? 'checked' : ''}><span>Jornada especial: escribir yo las horas y el bonus</span></label>
+    <fieldset class="especial" id="especial" ${esp ? '' : 'hidden'}>
+      <legend>Jornada especial</legend>
       <div class="fields two">
-        <label for="j-prev">Citadas (h)<input id="j-prev" type="number" inputmode="decimal" name="horasPrevistas" step="any" min="0" value="${r.horasPrevistas}"></label>
-        <label for="j-acum">Acumula (h)<input id="j-acum" type="number" inputmode="decimal" name="acumula" step="any" value="${r.acumula}"></label>
-        <label for="j-extra">Extra (h)<input id="j-extra" type="number" inputmode="decimal" name="extraManual" step="any" min="0" value="${r.extraManual ?? ''}" placeholder="Auto"></label>
+        <label for="j-prev">Horas citadas<input id="j-prev" type="number" inputmode="decimal" name="horasPrevistas" step="any" min="0" value="${r.horasPrevistas}"></label>
+        <label for="j-acum">Horas acumuladas<input id="j-acum" type="number" inputmode="decimal" name="acumula" step="any" value="${r.acumula}"></label>
+        <label for="j-extra">Horas extra<input id="j-extra" type="number" inputmode="decimal" name="extraManual" step="any" min="0" value="${r.extraManual ?? ''}" placeholder="0"></label>
         <label for="j-bonus">Bonus (€)<input id="j-bonus" type="number" inputmode="decimal" name="bonus" step="any" min="0" value="${Number(r.bonus) || 0}"></label>
       </div>
-      <p class="help flush">Citadas: las horas de citación sin la comida (de 8:00 a 18:00 son 9). Acumulas lo que pase de ${dec(S().horasDiaLibre * 60)}. Deja «Extra» vacío para que se calcule sola.</p>
-    </details>
+      <div class="plantilla-guardar">
+        <input id="j-pnombre" name="plantillaNombre" aria-label="Nombre de la plantilla" value="${esc(r.plantilla || '')}" placeholder="Nombre: Noche, Festivo…" autocomplete="off" enterkeyhint="done">
+        <button type="button" class="btn" data-guardar-plantilla>${ico('down')}Guardar plantilla</button>
+      </div>
+      <p class="help flush">La plantilla guarda estas horas, el bonus, la entrada y la salida para usarlas otro día.</p>
+    </fieldset>
     <label class="check" for="j-pagada"><input id="j-pagada" type="checkbox" name="extraPagada" ${r.extraPagada ? 'checked' : ''}><span>Ya he cobrado las horas extra de este día</span></label>
     <label for="j-notas">Notas<textarea id="j-notas" name="notas" rows="2" placeholder="Opcional">${esc(r.notas)}</textarea></label>
     <div class="sheet-actions">
@@ -685,6 +710,7 @@ function abrirJornada(reg) {
 
   const f = $('#f-jornada');
   let finTocado = !nuevo;
+  let plantillaAplicada = r.plantilla || null;
   const preview = () => {
     const d = leerJornada(f);
     const c = calcularJornada(d, S());
@@ -699,21 +725,85 @@ function abrirJornada(reg) {
       ${Number(d.bonus) ? `<span class="result-note good">Bonus de ${euros(d.bonus)}</span>` : ''}
       ${c.deficit ? `<span class="result-note">${fmtMin(c.deficit)} menos de lo citado</span>` : ''}`;
   };
+  const mover = (campo, min) => {
+    if (toMin(campo.value) != null) campo.value = fromMin(toMin(campo.value) + min);
+  };
+  const sumar = (campo, n) => (campo.value = Math.max(0, Math.round(((Number(campo.value) || 0) + n) * 100) / 100));
+  const horasDelTipo = () => {
+    const t = tipoDe(f.querySelector('input[name="tipoId"]:checked')?.value);
+    if (!t) return;
+    f.horasPrevistas.value = t.horas;
+    f.acumula.value = t.acumula;
+  };
+  const marcarEspecial = (si) => {
+    f.esEspecial.checked = si;
+    $('#especial', f).hidden = !si;
+    $('#fila-carga', f).hidden = si;
+    if (si) {
+      // En la jornada especial las horas y el bonus se escriben a mano: carga, descarga y jefe no aplican.
+      for (const n of ['carga', 'descarga', 'jefe']) {
+        if (f[n].checked) {
+          f[n].checked = false;
+          f[n].dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      }
+      if (f.extraManual.value === '') f.extraManual.value = Math.round((calcularJornada({ ...leerJornada(f), extraManual: null }, S()).extra / 60) * 100) / 100;
+    } else {
+      horasDelTipo();
+      f.extraManual.value = '';
+      f.bonus.value = 0;
+      plantillaAplicada = null;
+      $$('[data-plantilla]', f).forEach((b) => b.classList.remove('on'));
+    }
+  };
+  f.addEventListener('click', (e) => {
+    const pl = e.target.closest('[data-plantilla]');
+    if (pl) {
+      const p = S().plantillas.find((x) => x.id === pl.dataset.plantilla);
+      if (!p) return;
+      const d = aplicarPlantilla(p, leerJornada(f));
+      const radio = f.querySelector(`input[name="tipoId"][value="${CSS.escape(d.tipoId)}"]`);
+      if (radio) radio.checked = true;
+      marcarEspecial(true);
+      for (const k of ['inicio', 'fin', 'comidaMin', 'horasPrevistas', 'acumula', 'bonus']) if (d[k] != null) f[k].value = d[k];
+      if (d.notas) f.notas.value = d.notas;
+      f.extraManual.value = d.extraManual ?? '';
+      f.plantillaNombre.value = p.nombre;
+      plantillaAplicada = p.nombre;
+      finTocado = true;
+      $$('[data-plantilla]', f).forEach((b) => b.classList.toggle('on', b === pl));
+      preview();
+      toast(`Plantilla «${p.nombre}» aplicada`);
+      return;
+    }
+    if (e.target.closest('[data-guardar-plantilla]')) {
+      const nombre = f.plantillaNombre.value.trim();
+      if (!nombre) {
+        f.plantillaNombre.focus();
+        return toast('Ponle un nombre a la plantilla.', true);
+      }
+      const d = leerJornada(f);
+      const yaEsta = S().plantillas.some((x) => x.nombre.trim().toLocaleLowerCase('es') === nombre.toLocaleLowerCase('es'));
+      if (yaEsta && !confirm(`Ya hay una plantilla «${nombre}». ¿Sustituirla?`)) return;
+      S().plantillas = guardarPlantilla(S().plantillas, plantillaDeJornada({ ...d, tipoNombre: tipoDe(d.tipoId)?.nombre }, nombre)).lista;
+      plantillaAplicada = nombre;
+      const bar = $('.plantillas-bar', f);
+      bar.hidden = false;
+      $('.chip-bar', bar).innerHTML = chipsPlantillas(nombre);
+      persistir(yaEsta ? 'Plantilla actualizada' : 'Plantilla guardada');
+    }
+  });
   f.addEventListener('input', (e) => {
     if (e.target.name === 'fin') finTocado = true;
+    if (e.target.name === 'esEspecial') marcarEspecial(e.target.checked);
     if (e.target.name === 'tipoId') {
       const t = tipoDe(e.target.value);
       if (t) {
         f.comidaMin.value = t.comidaMin;
-        f.horasPrevistas.value = t.horas;
-        f.acumula.value = t.acumula;
+        if (!f.esEspecial.checked) horasDelTipo();
         if (!finTocado && toMin(f.inicio.value) != null) f.fin.value = fromMin(toMin(f.inicio.value) + t.horas * 60 + t.comidaMin);
       }
     }
-    const mover = (campo, min) => {
-      if (toMin(campo.value) != null) campo.value = fromMin(toMin(campo.value) + min);
-    };
-    const sumar = (campo, n) => (campo.value = Math.max(0, Math.round(((Number(campo.value) || 0) + n) * 100) / 100));
     if (e.target.name === 'carga') {
       // Carga: se sale más tarde y ese rato cuenta como extra.
       mover(f.fin, (e.target.checked ? 1 : -1) * (Number(S().cargaMin) || 0));
@@ -736,7 +826,6 @@ function abrirJornada(reg) {
       f.carga.checked = f.descarga.checked = false;
       f.bonus.value = f.jefe.checked ? Number(S().jefeBonus) || 0 : 0;
     }
-    if (e.target.name === 'horasPrevistas') f.acumula.value = Math.max(0, (Number(f.horasPrevistas.value) || 0) - (Number(S().horasDiaLibre) || 8));
     if (e.target.name === 'inicio' && !finTocado && toMin(f.inicio.value) != null) {
       f.fin.value = fromMin(toMin(f.inicio.value) + Number(f.horasPrevistas.value) * 60 + Number(f.comidaMin.value));
     }
@@ -752,6 +841,8 @@ function abrirJornada(reg) {
     }
     const t = tipoDe(d.tipoId);
     const obj = { ...(reg || { id: nuevoId(), creado: Date.now() }), ...d, kind: 'jornada', tipoNombre: t?.nombre || reg?.tipoNombre };
+    if (d.especial && plantillaAplicada) obj.plantilla = plantillaAplicada;
+    else delete obj.plantilla;
     if (reg) state.registros = state.registros.map((x) => (x.id === reg.id ? obj : x));
     else state.registros.push(obj);
     persistir(nuevo ? 'Jornada guardada' : 'Cambios guardados');
@@ -761,6 +852,7 @@ function abrirJornada(reg) {
 }
 
 function leerJornada(f) {
+  const especial = f.esEspecial.checked;
   return {
     fecha: f.fecha.value,
     tipoId: f.querySelector('input[name="tipoId"]:checked')?.value || S().tipos[0].id,
@@ -770,14 +862,33 @@ function leerJornada(f) {
     comidaMin: Number(f.comidaMin.value) || 0,
     horasPrevistas: Number(f.horasPrevistas.value) || 0,
     acumula: Number(f.acumula.value) || 0,
-    extraManual: f.extraManual.value === '' ? null : Math.max(0, Number(f.extraManual.value) || 0),
+    // En la jornada especial las extra son las que se escriben (vacío = 0). Si no, se calculan solas,
+    // salvo que el día ya trajera unas apuntadas a mano (p. ej. del Excel).
+    extraManual: especial ? Math.max(0, Number(f.extraManual.value) || 0) : f.extraManual.value === '' ? null : Math.max(0, Number(f.extraManual.value) || 0),
     extraPagada: f.extraPagada.checked,
-    carga: f.carga.checked,
-    descarga: f.descarga.checked,
-    jefe: f.jefe.checked,
+    carga: !especial && f.carga.checked,
+    descarga: !especial && f.descarga.checked,
+    jefe: !especial && f.jefe.checked,
     bonus: Math.max(0, Number(f.bonus.value) || 0),
     notas: f.notas.value.trim(),
+    especial,
   };
+}
+
+function resumenPlantilla(p) {
+  const partes = [
+    tipoDe(p.tipoId)?.nombre || p.tipoNombre,
+    p.inicio && p.fin ? `${horaCorta(p.inicio)} a ${horaCorta(p.fin)}` : '',
+    `citadas ${dec((Number(p.horasPrevistas) || 0) * 60)} h`,
+    `acumula ${dec((Number(p.acumula) || 0) * 60)} h`,
+    `extra ${dec((Number(p.extraManual) || 0) * 60)} h`,
+    `bonus ${euros(p.bonus)}`,
+  ];
+  return partes.filter(Boolean).join(' · ');
+}
+
+function chipsPlantillas(activa) {
+  return S().plantillas.map((p) => `<button type="button" class="chip-btn${activa && p.nombre === activa ? ' on' : ''}" data-plantilla="${esc(p.id)}">${esc(p.nombre)}</button>`).join('');
 }
 
 function abrirLibre(reg) {
@@ -1234,6 +1345,14 @@ app.addEventListener('click', (e) => {
     case 'nube-salir': return salirNube();
     case 'usar-perfil': return usarPerfil(a.dataset.id);
     case 'borrar-perfil': return borrarPerfil(a.dataset.id);
+    case 'borrar-plantilla': {
+      const p = S().plantillas.find((x) => x.id === a.dataset.id);
+      if (p && confirm(`¿Borrar la plantilla «${p.nombre}»? Las jornadas ya guardadas no cambian.`)) {
+        S().plantillas = S().plantillas.filter((x) => x !== p);
+        persistir('Plantilla borrada');
+      }
+      return;
+    }
     case 'csv': return descargar(`jornadas-${a.dataset.prefijo}.csv`, aCSV(state.registros, S(), a.dataset.prefijo), 'text/csv;charset=utf-8');
     case 'exportar': return descargar(`jornada-copia-${fechaISO()}.json`, JSON.stringify(state, null, 2), 'application/json');
     case 'nuevo-tipo':
@@ -1262,7 +1381,7 @@ app.addEventListener('change', (e) => {
     el.files[0].text().then((txt) => {
       try {
         const d = normalizar(JSON.parse(txt));
-        if (confirm(`La copia tiene ${plural(d.registros.length, 'registro', 'registros')}. ¿Reemplazar los datos de este dispositivo${nube.vinculado(perfiles.activo) ? ' y de la nube' : ''}?`)) {
+        if (confirm(`La copia tiene ${plural(d.registros.length, 'registro', 'registros')}${d.settings.plantillas.length ? ` y ${plural(d.settings.plantillas.length, 'plantilla', 'plantillas')}` : ''}. ¿Reemplazar los datos de este dispositivo${nube.vinculado(perfiles.activo) ? ' y de la nube' : ''}?`)) {
           state = d;
           persistir('Copia importada');
         }
@@ -1283,6 +1402,17 @@ app.addEventListener('change', (e) => {
     guardarPerfiles(perfiles);
     render();
     return toast('Nombre guardado');
+  }
+  if (el.dataset.plantillaNombre) {
+    const p = S().plantillas.find((x) => x.id === el.dataset.plantillaNombre);
+    const nombre = el.value.trim();
+    if (!p) return;
+    if (!nombre || S().plantillas.some((x) => x !== p && x.nombre.trim().toLocaleLowerCase('es') === nombre.toLocaleLowerCase('es'))) {
+      el.value = p.nombre;
+      return toast(nombre ? 'Ya hay otra plantilla con ese nombre.' : 'La plantilla necesita un nombre.', true);
+    }
+    p.nombre = nombre;
+    return persistir('Nombre guardado');
   }
   if (el.dataset.setStr) {
     S()[el.dataset.setStr] = el.value;
