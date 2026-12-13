@@ -9,6 +9,7 @@ export const DEFAULT_SETTINGS = {
   descargaBonus: 20, // euros de bonus por descarga
   jefeBonus: 50, // euros de bonus por sustituir al jefe ese día
   prorratearJornadaCorta: false, // si acabas antes de lo previsto, ¿acumulas solo lo trabajado?
+  plantillas: [], // jornadas especiales guardadas para reutilizarlas
   tipos: [
     { id: 'normal', nombre: 'Normal', horas: 9, comidaMin: 60, acumula: 1 },
     { id: 'exteriores', nombre: 'Exteriores', horas: 10, comidaMin: 60, acumula: 2 },
@@ -65,6 +66,41 @@ export function calcularJornada(j, settings = DEFAULT_SETTINGS) {
 
   const deficit = Math.max(0, previstas - trabajadas);
   return { trabajadas, previstas, extra, acumulada, deficit };
+}
+
+/* ---------- Jornada especial y plantillas ----------
+ * Una jornada especial lleva escritas a mano las horas citadas, las acumuladas, las extra y el bonus,
+ * sin carga, descarga ni jefe. Se puede guardar como plantilla con nombre para repetirla otro día.
+ */
+
+/** Lo que guarda una plantilla (todo menos la fecha, el proyecto y el id). */
+export const CAMPOS_PLANTILLA = ['tipoId', 'tipoNombre', 'inicio', 'fin', 'comidaMin', 'horasPrevistas', 'acumula', 'extraManual', 'bonus', 'notas'];
+
+/** Crea una plantilla a partir de una jornada. */
+export function plantillaDeJornada(j, nombre, id = nuevoId()) {
+  const p = { id, nombre: String(nombre || '').trim() || 'Jornada especial' };
+  for (const k of CAMPOS_PLANTILLA) if (j[k] !== undefined) p[k] = j[k];
+  return p;
+}
+
+const mismoNombre = (a, b) => String(a || '').trim().toLocaleLowerCase('es') === String(b || '').trim().toLocaleLowerCase('es');
+
+/** Añade la plantilla a la lista; si ya hay una con el mismo nombre, la sustituye (y conserva su id). */
+export function guardarPlantilla(lista, p) {
+  const l = Array.isArray(lista) ? lista : [];
+  const i = l.findIndex((x) => mismoNombre(x.nombre, p.nombre));
+  if (i < 0) return { lista: [...l, p], reemplazada: false };
+  const nueva = { ...p, id: l[i].id };
+  return { lista: l.map((x, n) => (n === i ? nueva : x)), reemplazada: true };
+}
+
+/** Rellena una jornada con lo que tiene la plantilla. La fecha, el proyecto y el id de `base` se quedan. */
+export function aplicarPlantilla(p, base = {}) {
+  const r = { ...base };
+  for (const k of CAMPOS_PLANTILLA) if (p[k] !== undefined) r[k] = p[k];
+  r.extraManual = Math.max(0, Number(r.extraManual) || 0);
+  Object.assign(r, { carga: false, descarga: false, jefe: false, especial: true, plantilla: p.nombre });
+  return r;
 }
 
 /** Estado de la bolsa de horas para librar. */
@@ -213,7 +249,7 @@ export function aCSV(registros, settings, prefijo) {
         r.fecha, r.tipoNombre || tipos.get(r.tipoId) || '', r.proyecto || '', r.inicio, r.fin, r.comidaMin,
         minADecimal(c.trabajadas), minADecimal(c.previstas), minADecimal(c.extra), r.extraPagada ? 'Sí' : 'No',
         minADecimal(c.acumulada), '', r.notas || '',
-        [r.carga && 'Carga', r.descarga && 'Descarga', r.jefe && 'Jefe'].filter(Boolean).join(' + '), r.bonus ? String(r.bonus).replace('.', ',') : '',
+        [r.carga && 'Carga', r.descarga && 'Descarga', r.jefe && 'Jefe', r.especial && `Especial${r.plantilla ? ` (${r.plantilla})` : ''}`].filter(Boolean).join(' + '), r.bonus ? String(r.bonus).replace('.', ',') : '',
       ]);
     }
   }

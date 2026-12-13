@@ -10,6 +10,7 @@ export function normalizar(d = {}) {
       ...structuredClone(DEFAULT_SETTINGS),
       ...s,
       tipos: Array.isArray(s.tipos) && s.tipos.length ? s.tipos : structuredClone(DEFAULT_SETTINGS.tipos),
+      plantillas: Array.isArray(s.plantillas) ? s.plantillas.filter((p) => p && typeof p === 'object' && p.id) : [],
     },
     registros: Array.isArray(d.registros) ? d.registros : [],
   };
