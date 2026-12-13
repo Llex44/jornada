@@ -306,7 +306,7 @@ function vInicio() {
   const completo = dias > 0 && b.resto === 0;
 
   return `
-  <h1 class="page-title"><span class="vh">Jornada: tus horas a </span>${esc(fmtHoy())}</h1>
+  <h1 class="page-title"><span class="vh">MiGaffer: tus horas a </span>${esc(fmtHoy())}</h1>
   <div class="cols"><div class="col">
   <section class="hero" aria-label="Horas acumuladas">
     <div class="hero-text">
