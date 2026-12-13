@@ -104,7 +104,10 @@ async function conectar(c) {
   const fa = app.getApps().find((x) => x.name === nombre) || app.initializeApp(config, nombre);
   let auth;
   try {
-    auth = A.initializeAuth(fa, { persistence: [A.indexedDBLocalPersistence, A.browserLocalPersistence] });
+    auth = A.initializeAuth(fa, {
+      persistence: [A.indexedDBLocalPersistence, A.browserLocalPersistence],
+      popupRedirectResolver: A.browserPopupRedirectResolver, // hace falta para «Continuar con Google»
+    });
   } catch {
     auth = A.getAuth(fa); // ya estaba creada (se ha vuelto a este perfil)
   }
@@ -129,6 +132,18 @@ export async function entrar(email, clave, crear = false) {
   const fn = crear ? ctx.A.createUserWithEmailAndPassword : ctx.A.signInWithEmailAndPassword;
   await fn(ctx.auth, email.trim(), clave);
 }
+
+/** Entra con una cuenta de Google en una ventana aparte. Si es la primera vez, la cuenta se crea sola. */
+export async function entrarConGoogle() {
+  if (!ctx) throw new Error('sin perfil');
+  await conectar(ctx);
+  const proveedor = new ctx.A.GoogleAuthProvider();
+  proveedor.setCustomParameters({ prompt: 'select_account' });
+  await ctx.A.signInWithPopup(ctx.auth, proveedor);
+}
+
+/** La persona ha cerrado la ventana de Google sin elegir cuenta: no es un error que haya que enseñar. */
+export const cancelado = (e) => ['auth/popup-closed-by-user', 'auth/cancelled-popup-request', 'auth/user-cancelled'].includes(e?.code);
 
 export async function recordarClave(email) {
   await conectar(ctx);
@@ -371,6 +386,10 @@ export function mensajeError(e) {
     'auth/too-many-requests': 'Demasiados intentos. Espera unos minutos y vuelve a probar.',
     'auth/user-disabled': 'Esta cuenta está desactivada.',
     'auth/operation-not-allowed': 'El inicio de sesión con email no está activado en Firebase.',
+    'auth/popup-blocked': 'El navegador no ha dejado abrir la ventana de Google. Vuelve a pulsar el botón.',
+    'auth/unauthorized-domain': 'Esta dirección de la app no está autorizada en Firebase para entrar con Google.',
+    'auth/account-exists-with-different-credential': 'Ese email ya tiene cuenta con contraseña. Entra con el email y la contraseña.',
+    'auth/web-storage-unsupported': 'Este navegador no deja entrar con Google (modo privado o cookies bloqueadas). Usa el email y la contraseña.',
     'permission-denied': 'La nube no deja guardar: revisa las reglas de Firestore.',
     'resource-exhausted': 'Se ha llegado al límite gratuito de hoy. Mañana volverá a sincronizar.',
     'not-found': 'No se encuentra la base de datos en Firebase.',

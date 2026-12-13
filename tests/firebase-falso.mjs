@@ -68,6 +68,15 @@ export function firebaseFalso() {
     },
     async signOut(a) { a.user = null; a.oyentes.forEach((fn) => fn(null)); },
     async sendPasswordResetEmail() {},
+    browserPopupRedirectResolver: {},
+    GoogleAuthProvider: class { setCustomParameters() {} },
+    async signInWithPopup(a) {
+      if (!red) throw Object.assign(new Error(), { code: 'auth/popup-closed-by-user' });
+      const email = 'google@gmail.com';
+      if (!usuarios.has(email)) usuarios.set(email, { uid: 'u' + usuarios.size, clave: null });
+      a.user = { uid: usuarios.get(email).uid, email };
+      a.oyentes.forEach((fn) => fn(a.user));
+    },
   };
   return { sdk: { app, auth, fs }, docs, setRed: (v) => (red = v) };
 }

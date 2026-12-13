@@ -748,3 +748,9 @@ h2[id^="sec-"] { scroll-margin-top: calc(var(--top-h) + env(safe-area-inset-top,
 .plantilla-fila + .plantilla-fila { margin-top: 0.5rem; }
 .plantilla-fila input { flex: 1; min-width: 0; }
 .plantilla-fila small { display: block; color: var(--fg-2); font-weight: 600; }
+
+/* Entrar con Google */
+.btn-google { width: 100%; }
+.btn-google .g-logo { flex: none; }
+.separador { display: flex; align-items: center; gap: 0.75rem; margin: 0; color: var(--fg-2); font-size: 0.875rem; }
+.separador::before, .separador::after { content: ''; flex: 1; height: 1px; background: var(--line); }
