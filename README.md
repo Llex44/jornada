@@ -33,7 +33,7 @@ Publicada en <https://llex44.github.io/jornada/>. Para actualizarla: commit y pu
 ## Tests
 
 ```bash
-node --test tests/
+node --test tests/*.test.mjs
 ```
 
 ## Copias de seguridad
