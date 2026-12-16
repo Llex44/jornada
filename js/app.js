@@ -7,7 +7,7 @@ import { cargar, guardar, normalizar, pedirPersistencia, cargarPerfiles, guardar
 import * as nube from './nube.js';
 
 /** Sube este número junto con CACHE en sw.js: se ve al final de Ajustes para saber qué versión hay instalada. */
-const VERSION = 15;
+const VERSION = 16;
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -17,12 +17,32 @@ const sheet = $('#sheet');
 // La página de error (404.html) lee esto para saber adónde volver.
 try { localStorage.setItem('controlador-jornada:base', new URL('./', location.href).pathname); } catch {}
 
+/* ---------- Pestañas y dirección ----------
+ * La dirección dice en qué pestaña estás (#registro, #resumen, #ajustes): al recargar se vuelve a la misma.
+ */
+const TABS = ['inicio', 'registro', 'resumen', 'ajustes'];
+const tabDeUrl = () => (TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'inicio');
+const urlDe = (t) => (t === 'inicio' ? location.pathname + location.search : `#${t}`);
+
 let perfiles = cargarPerfiles();
 let state = cargar(perfiles.activo);
-let tab = 'inicio';
+let tab = tabDeUrl();
 let mes = mesISO();
 let semana = lunesDe(fechaISO());
 let modoResumen = 'mes'; // 'semana' | 'mes' | 'año'
+
+/**
+ * Cuentas que se repiten en cada pantalla (ordenar, sumar la bolsa…): se hacen una vez por cada cambio
+ * de los datos. `rev` sube cada vez que se guarda algo.
+ */
+let rev = 0;
+const cuentas = new Map();
+function unaVez(clave, fn) {
+  let c = cuentas.get(clave);
+  if (!c || c.rev !== rev || c.de !== state) cuentas.set(clave, (c = { rev, de: state, v: fn() }));
+  return c.v;
+}
+const bolsa = () => unaVez('bolsa', () => resumenBolsa(state.registros, S()));
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const S = () => state.settings;
@@ -39,6 +59,8 @@ const horaCorta = (hhmm) => String(hhmm || '').replace(/^0/, '');
 const euros = (n) => `${String(Math.round((Number(n) || 0) * 100) / 100).replace('.', ',')} €`;
 /** 450 → "7,5" */
 const dec = (min) => (Math.round((min / 60) * 10) / 10).toString().replace('.', ',');
+/** "13h 30m" con las unidades en pequeño, para las cifras grandes. */
+const cifra = (min) => fmtMin(min).replace(/[hm]/g, '<span class="u">$&</span>');
 
 /* ---------- Iconos ---------- */
 /** Logo «G» de Google para el botón de entrar (colores oficiales). */
@@ -65,30 +87,53 @@ function parseFecha(iso) {
   return new Date(y, m - 1, d);
 }
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
-const fmtMes = (m) => cap(parseFecha(m + '-01').toLocaleDateString('es-ES', { month: 'long', year: 'numeric' }).replace(' de ', ' '));
-const fmtHoy = () => cap(new Date().toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' }));
+/** Crear un formateador de fechas cuesta mucho más que usarlo: se crea uno por formato y se reutiliza. */
+const formatos = new Map();
+function fecha(d, opciones) {
+  const k = JSON.stringify(opciones);
+  let f = formatos.get(k);
+  if (!f) formatos.set(k, (f = new Intl.DateTimeFormat('es-ES', opciones)));
+  return f.format(d);
+}
+const diaSemana = (d) => fecha(d, { weekday: 'short' }).replace('.', '');
+const fmtMes = (m) => cap(fecha(parseFecha(m + '-01'), { month: 'long', year: 'numeric' }).replace(' de ', ' '));
+const fmtHoy = () => cap(fecha(new Date(), { weekday: 'long', day: 'numeric', month: 'long' }));
 
 /* ---------- Apariencia ---------- */
+const oscuroSistema = matchMedia('(prefers-color-scheme: dark)');
+let aparienciaPuesta = '';
 function aplicarApariencia() {
   const root = document.documentElement;
   const tema = S().tema || 'auto';
+  const letra = S().tamanoLetra || 'normal';
+  // Solo se toca la página si ha cambiado algo: leer los estilos obliga al navegador a recalcularlos.
+  const clave = `${tema}|${letra}|${oscuroSistema.matches}`;
+  if (clave === aparienciaPuesta) return;
+  aparienciaPuesta = clave;
   if (tema === 'claro') root.dataset.theme = 'light';
   else if (tema === 'oscuro') root.dataset.theme = 'dark';
   else delete root.dataset.theme;
-  root.dataset.size = S().tamanoLetra || 'normal';
+  root.dataset.size = letra;
   const bg = getComputedStyle(root).getPropertyValue('--bg').trim();
-  if (bg) $('meta[name="theme-color"]').setAttribute('content', bg);
+  if (bg) $$('meta[name="theme-color"]').forEach((m) => m.setAttribute('content', bg));
+  // El arranque lee esto (dos datos) en vez de todas las jornadas para pintar ya con el tema correcto.
+  try { localStorage.setItem('controlador-jornada:apariencia', JSON.stringify({ tema, letra })); } catch {}
 }
-matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', aplicarApariencia);
+oscuroSistema.addEventListener?.('change', aplicarApariencia);
 
 /* ---------- Guardado y avisos ---------- */
-function persistir(msg) {
+/**
+ * Guarda y vuelve a pintar. `pintar: false` es para los cambios que ya se ven tal cual en pantalla
+ * (un campo de Ajustes): así no se pierde el sitio ni se cierra el teclado. `accion` añade un botón al aviso.
+ */
+function persistir(msg, { pintar = true, accion = null } = {}) {
+  rev++;
   // Releer lo guardado cuesta (son cientos de registros): solo hace falta para saber qué subir a la nube.
   const antes = nube.vinculado(perfiles.activo) ? cargar(perfiles.activo) : null;
   if (!guardar(state, perfiles.activo)) toast('No se ha podido guardar. Exporta una copia desde Ajustes.', true);
   else {
     if (antes) nube.cambiosLocales(antes, state);
-    const b = resumenBolsa(state.registros, S());
+    const b = bolsa();
     if (bolsaVista) {
       if (b.diasDisponibles > bolsaVista.dias) momento = { tipo: 'gana', desde: 0 };
       else if (b.diasDisponibles < bolsaVista.dias) momento = { tipo: 'gasta', desde: null };
@@ -97,13 +142,15 @@ function persistir(msg) {
     const guardado = /^(Jornada|Cambios|Guardado|Día libre)/.test(msg || '');
     if (guardado && momento?.tipo === 'gana') toast('¡Corten! Has ganado un día libre.');
     else if (guardado && momento?.tipo === 'gasta') toast('Día librado. Buen descanso.');
-    else if (msg) toast(msg);
+    else if (msg) toast(msg, false, accion);
   }
-  render();
+  if (pintar) render();
+  else bolsaVista = { dias: bolsa().diasDisponibles, resto: bolsa().resto };
 }
 
 let toastTimer;
-function toast(msg, error = false) {
+/** Aviso breve. `accion` = { texto, hacer } le pone un botón (p. ej. «Deshacer») y lo deja más tiempo a la vista. */
+function toast(msg, error = false, accion = null) {
   let t = $('#toast');
   if (!t) {
     // La hoja se ha repintado con el aviso dentro: se vuelve a crear.
@@ -113,15 +160,26 @@ function toast(msg, error = false) {
     document.body.append(t);
   }
   // Si hay una hoja abierta, el aviso va dentro para que quede por encima.
-  if (sheet.open) sheet.append(t);
+  if (hojaAbierta()) sheet.append(t);
   else if (t.parentElement !== document.body) document.body.append(t);
   t.textContent = msg;
-  t.className = 'show' + (error ? ' error' : '');
+  if (accion) {
+    const b = Object.assign(document.createElement('button'), { type: 'button', textContent: accion.texto });
+    b.addEventListener('click', () => {
+      t.className = '';
+      accion.hacer();
+    });
+    t.append(b);
+  }
+  t.className = 'show' + (error ? ' error' : '') + (accion ? ' accion' : '');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (t.className = ''), 2800);
+  toastTimer = setTimeout(() => (t.className = ''), accion ? 7000 : 2800);
 }
 
-const ordenados = () => [...state.registros].sort((a, b) => b.fecha.localeCompare(a.fecha) || (b.creado || 0) - (a.creado || 0));
+/** Del más reciente al más antiguo. Las fechas (2026-12-16) se comparan como texto, que es lo rápido. */
+const ordenados = () => unaVez('orden', () => [...state.registros].sort((a, b) => (
+  a.fecha === b.fecha ? (b.creado || 0) - (a.creado || 0) : a.fecha < b.fecha ? 1 : -1
+)));
 
 /* ---------- Piezas ---------- */
 
@@ -130,58 +188,67 @@ function tile(r) {
   const color = r.kind === 'ajuste' ? 'var(--fg-2)' : r.kind === 'libre' ? 'var(--t-libre)' : `var(--t${Math.max(0, tipoIdx(r.tipoId)) % 5})`;
   return `<span class="tile" style="--tile:${color}">
     <span class="tile-d">${d.getDate()}</span>
-    <span class="tile-w">${d.toLocaleDateString('es-ES', { weekday: 'short' }).replace('.', '')}</span>
+    <span class="tile-w">${diaSemana(d)}</span>
   </span>`;
 }
 
+/** Lo que el día suma o resta a tus horas acumuladas: la cifra y, debajo, sus trozos del anillo. */
+function suma(min) {
+  if (!min) return '';
+  return `<span class="row-fin">
+    <span class="row-sum ${min > 0 ? 'good' : 'neg'}">${min > 0 ? '+' : ''}${fmtMin(min)}<span class="vh"> ${min > 0 ? 'acumuladas' : 'descontadas'}</span></span>
+    ${tira(min)}
+  </span>`;
+}
+
+/** La jornada que se acaba de guardar: su fila se ilumina un momento al pintarla. */
+let recien = null;
+
 function filaRegistro(r) {
-  const mesCorto = parseFecha(r.fecha).toLocaleDateString('es-ES', { month: 'short' }).replace('.', '');
+  const abre = `<li><button type="button" class="row${r.id === recien ? ' recien' : ''}" data-edit="${r.id}">`;
   if (r.kind === 'libre') {
-    return `<li><button type="button" class="row" data-edit="${r.id}">
+    return `${abre}
       ${tile(r)}
       <span class="row-body">
         <span class="row-title">Día libre</span>
-        <span class="row-meta">${esc(r.notas || `Descontado de tus horas acumuladas · ${mesCorto}`)}</span>
-        <span class="chips"><span class="chip neg">${fmtMin((Number(r.horas) || 0) * 60)} compensadas</span></span>
+        <span class="row-meta">${esc(r.notas || 'Descontado de tus horas acumuladas')}</span>
       </span>
-      ${tira(-(Number(r.horas) || 0) * 60)}
+      ${suma(-(Number(r.horas) || 0) * 60)}
     </button></li>`;
   }
   if (r.kind === 'ajuste') {
-    const h = (Number(r.horas) || 0) * 60;
-    return `<li><button type="button" class="row" data-edit="${r.id}">
+    return `${abre}
       ${tile(r)}
       <span class="row-body">
         <span class="row-title">${esc(r.titulo || 'Ajuste de horas')}</span>
         ${r.notas ? `<span class="row-meta">${esc(r.notas)}</span>` : ''}
-        ${h ? `<span class="chips"><span class="chip ${h > 0 ? 'good' : 'neg'}">${h > 0 ? '+' : ''}${fmtMin(h)} acumuladas</span></span>` : ''}
       </span>
-      ${tira(h)}
+      ${suma((Number(r.horas) || 0) * 60)}
     </button></li>`;
   }
   const c = calcularJornada(r, S());
   const nombreTipo = tipoDe(r.tipoId)?.nombre || r.tipoNombre || 'Jornada';
-  return `<li><button type="button" class="row" data-edit="${r.id}">
+  // Las horas acumuladas van a la derecha; aquí solo lo que se sale de lo normal ese día.
+  const chips = [
+    c.extra ? (r.extraPagada
+      ? `<span class="chip paid">${ico('check')}${fmtMin(c.extra)} extra cobrada${c.extra > 60 ? 's' : ''}</span>`
+      : `<span class="chip extra">+${fmtMin(c.extra)} extra sin cobrar</span>`) : '',
+    r.carga ? '<span class="chip">Carga</span>' : '',
+    r.descarga ? '<span class="chip">Descarga</span>' : '',
+    r.jefe ? '<span class="chip">Jefe</span>' : '',
+    r.especial ? `<span class="chip plantilla">${esc(r.plantilla || 'Especial')}</span>` : '',
+    Number(r.bonus) ? `<span class="chip bonus">+${euros(r.bonus)}</span>` : '',
+    c.deficit ? `<span class="chip">${fmtMin(c.deficit)} menos</span>` : '',
+  ].join('');
+  return `${abre}
     ${tile(r)}
     <span class="row-body">
       <span class="row-title">${esc(r.proyecto || 'Sin proyecto')}</span>
-      <span class="row-meta">${esc(nombreTipo)} · ${esc(r.inicio)}–${esc(r.fin)} · ${fmtMin(c.trabajadas)}</span>
+      <span class="row-meta">${esc(nombreTipo)} · ${esc(horaCorta(r.inicio))}–${esc(horaCorta(r.fin))} · ${fmtMin(c.trabajadas)}</span>
       ${r.notas ? `<span class="row-meta">${esc(r.notas)}</span>` : ''}
-      <span class="chips">
-        ${c.acumulada > 0 ? `<span class="chip good">+${fmtMin(c.acumulada)} acumulada${c.acumulada > 60 ? 's' : ''}</span>` : ''}
-        ${c.acumulada < 0 ? `<span class="chip neg">${fmtMin(c.acumulada)} acumuladas</span>` : ''}
-        ${c.extra ? (r.extraPagada
-    ? `<span class="chip paid">${ico('check')}${fmtMin(c.extra)} extra cobrada${c.extra > 60 ? 's' : ''}</span>`
-    : `<span class="chip extra">+${fmtMin(c.extra)} extra sin cobrar</span>`) : ''}
-        ${r.carga ? '<span class="chip">Carga</span>' : ''}
-        ${r.descarga ? '<span class="chip">Descarga</span>' : ''}
-        ${r.jefe ? '<span class="chip">Jefe</span>' : ''}
-        ${r.especial ? `<span class="chip especial">${esc(r.plantilla || 'Especial')}</span>` : ''}
-        ${Number(r.bonus) ? `<span class="chip bonus">+${euros(r.bonus)}</span>` : ''}
-        ${c.deficit ? `<span class="chip">${fmtMin(c.deficit)} menos</span>` : ''}
-      </span>
+      ${chips ? `<span class="chips">${chips}</span>` : ''}
     </span>
-    ${tira(c.acumulada)}
+    ${suma(c.acumulada)}
   </button></li>`;
 }
 
@@ -193,12 +260,21 @@ function lista(regs, vacio) {
   return `<ul class="list">${regs.map(filaRegistro).join('')}</ul>`;
 }
 
-function selectorMes(label) {
+/** Flechas para cambiar de periodo. Debajo del nombre cabe una línea (p. ej. cuántas jornadas hay). */
+function selectorMes(label, detalle = '') {
   return `<div class="month">
     <button type="button" class="icon-btn" data-mes="-1" aria-label="Periodo anterior">${ico('prev')}</button>
-    <strong>${esc(label)}</strong>
+    <span class="month-c"><strong>${esc(label)}</strong>${detalle ? `<small>${detalle}</small>` : ''}</span>
     <button type="button" class="icon-btn" data-mes="1" aria-label="Periodo siguiente">${ico('next')}</button>
   </div>`;
+}
+
+/** Si estás mirando otro mes, otra semana u otro año, un toque te devuelve al de hoy. */
+function volverAHoy(modo) {
+  const fuera = modo === 'semana' ? semana !== lunesDe(fechaISO()) : modo === 'año' ? mes.slice(0, 4) !== mesISO().slice(0, 4) : mes !== mesISO();
+  if (!fuera) return '';
+  const texto = { semana: 'Volver a esta semana', mes: 'Volver a este mes', año: 'Volver a este año' }[modo];
+  return `<p class="center tight"><button type="button" class="link" data-hoy>${texto}</button></p>`;
 }
 
 /* ---------- El anillo: un trozo por cada hora que falta para el día libre ---------- */
@@ -245,7 +321,7 @@ function tira(min) {
   if (min < 0) return `<span class="ring mini librado tira-anillo" aria-hidden="true">${anilloSVG(t.n, 0)}</span>`;
   let s = '';
   for (let i = 0; i < Math.ceil(c - 0.001); i++) s += `<i style="--f:${Math.round(Math.min(1, c - i) * 100)}%"></i>`;
-  return `<span class="tira${min < 0 ? ' gasta' : ''}" aria-hidden="true">${s}</span>`;
+  return `<span class="tira" aria-hidden="true">${s}</span>`;
 }
 
 /** Lo que acaba de pasar con tus horas, para que el anillo lo cuente: 'inicio' | 'suma' | 'gana' | 'gasta'. */
@@ -264,16 +340,16 @@ function ejemplo() {
     <div class="row" aria-hidden="true">
       <span class="tile" style="--tile:var(--t0)">
         <span class="tile-d">${hoy.getDate()}</span>
-        <span class="tile-w">${hoy.toLocaleDateString('es-ES', { weekday: 'short' }).replace('.', '')}</span>
+        <span class="tile-w">${diaSemana(hoy)}</span>
       </span>
       <span class="row-body">
-        <span class="row-title">Serie · ${esc(t.nombre)}</span>
-        <span class="row-meta">8:00 a ${esc(horaCorta(fin))} · ${fmtMin(t.horas * 60 + 30)} trabajadas</span>
-        <span class="chips"><span class="chip good">+${fmtMin(t.acumula * 60)} acumulada</span><span class="chip extra">+30m extra</span></span>
+        <span class="row-title">Tu serie</span>
+        <span class="row-meta">${esc(t.nombre)} · 8:00–${esc(horaCorta(fin))} · ${fmtMin(t.horas * 60 + 30)}</span>
+        <span class="chips"><span class="chip extra">+30m extra sin cobrar</span></span>
       </span>
-      ${tira(t.acumula * 60)}
+      ${suma(t.acumula * 60)}
     </div>
-    <p class="ejemplo-nota">Así se verá cada jornada que apuntes. ${jornadas ? `Con <b>${plural(jornadas, 'jornada', 'jornadas')}</b> como esta tienes <b>un día libre</b>, y la media hora de más queda apuntada como extra sin cobrar.` : ''}</p>
+    <p class="ejemplo-nota">Así se verá cada jornada que apuntes: a la derecha, las horas que suma. ${jornadas ? `Con <b>${plural(jornadas, 'jornada', 'jornadas')}</b> como esta tienes <b>un día libre</b>, y la media hora de más queda apuntada como extra sin cobrar.` : ''}</p>
     <div class="result" aria-hidden="true">
       <span class="r"><small>Trabajadas</small><b>${fmtMin(t.horas * 60 + 30)}</b></span>
       <span class="r good"><small>Acumuladas</small><b>+${fmtMin(t.acumula * 60)}</b></span>
@@ -286,12 +362,13 @@ function ejemplo() {
   </div>`;
 }
 
-const stat = (label, valor, cls = '') => `<div class="stat"><span class="stat-l">${label}</span><span class="stat-v ${cls}">${valor}</span></div>`;
+const fig = (label, valor, cls = '') => `<div class="fig"><span class="fig-l">${label}</span><span class="fig-v ${cls}">${valor}</span></div>`;
+const linea = (label, valor, cls = '') => `<div><dt>${label}</dt><dd class="${cls}">${valor}</dd></div>`;
 
 /* ---------- Vistas ---------- */
 
 function vInicio() {
-  const b = resumenBolsa(state.registros, S());
+  const b = bolsa();
   const tz = trozos();
   const m = momento;
   momento = null; // el anillo lo cuenta una vez
@@ -306,18 +383,21 @@ function vInicio() {
   const dias = b.diasDisponibles;
   // Con un día ya ganado y sin horas sueltas, el anillo se queda encendido entero: ese día está ahí, guardado.
   const completo = dias > 0 && b.resto === 0;
+  // La tarjeta se ilumina según lo cerca que estés del día libre (de 0 a 1).
+  const luz = completo ? 1 : b.saldo > 0 ? b.resto / b.dia : 0;
+  // Mientras se aprende cómo va (pocas jornadas apuntadas), se explica qué es cada trozo.
+  const aprendiendo = state.registros.length < 5;
 
   return `
   <h1 class="page-title"><span class="vh">MiGaffer: tus horas a </span>${esc(fmtHoy())}</h1>
   <div class="cols"><div class="col">
-  <section class="hero" aria-label="Horas acumuladas">
+  <section class="hero ${m ? 'prende' : ''}" style="--luz:${luz.toFixed(2)}" aria-label="Horas acumuladas">
     <div class="hero-text">
       <p class="eyebrow">Horas acumuladas</p>
-      <p class="hero-num ${b.saldo < 0 ? 'neg' : ''}">${fmtMin(b.saldo)}</p>
+      <p class="hero-num ${b.saldo < 0 ? 'neg' : ''}">${cifra(b.saldo)}</p>
       ${pill}
-      ${dias ? `<p class="hero-sub">Tienes <b class="good">${plural(dias, 'día libre guardado', 'días libres guardados')}</b>.</p>` : ''}
-      <p class="hero-sub">${completo ? `El anillo está completo. Para el siguiente día libre te faltan <b>${fmtMin(b.paraSiguiente)}</b>.` : `Te ${b.paraSiguiente === 60 ? 'falta' : 'faltan'} <b>${fmtMin(b.paraSiguiente)}</b> para el siguiente día libre. Cada trozo del anillo es ${tz.min === 60 ? 'una hora' : fmtMin(tz.min)}.`}</p>
-      ${pFantasma ? `<p class="hero-sub">Cada jornada «${esc(tipo0.nombre)}» suma <b>${fmtMin(tipo0.acumula * 60)}</b>.</p>` : ''}
+      <p class="hero-sub">${completo ? `Anillo completo. Te faltan <b>${fmtMin(b.paraSiguiente)}</b> para el siguiente día libre.` : `Te ${b.paraSiguiente === 60 ? 'falta' : 'faltan'} <b>${fmtMin(b.paraSiguiente)}</b> para el siguiente día libre.`}</p>
+      ${aprendiendo ? `<p class="hero-sub">Cada trozo del anillo es ${tz.min === 60 ? 'una hora' : fmtMin(tz.min)}${pFantasma ? `, y cada jornada «${esc(tipo0.nombre)}» suma <b>${fmtMin(tipo0.acumula * 60)}</b>` : ''}.</p>` : ''}
     </div>
     <div class="ring ${dias ? 'has' : ''} ${completo ? 'completo' : ''} ${m ? esc(m.tipo) : ''}" role="img" aria-label="${plural(dias, 'día libre disponible', 'días libres disponibles')}. Llevas ${dec(b.resto)} de ${dec(b.dia)} horas para el siguiente.">
       ${anilloSVG(tz.n, completo ? tz.n : b.saldo > 0 ? b.resto / tz.min : 0, { fantasma: pFantasma, desde: m ? (m.tipo === 'suma' ? m.desde : m.tipo === 'gasta' ? null : 0) : null, destello: m?.tipo === 'gana' || m?.tipo === 'gasta' })}
@@ -325,18 +405,21 @@ function vInicio() {
     </div>
   </section>
 
-  <div class="actions">
+  <div class="actions duo">
     <button type="button" class="btn primary" data-action="nueva-jornada">${ico('plus')}Añadir jornada</button>
     <button type="button" class="btn" data-action="nuevo-libre">${ico('sun')}Librar un día</button>
   </div>
   <p class="center tight"><button type="button" class="link" data-action="nuevo-ajuste">Festivo, vacaciones o ajuste de horas</button></p>
-  <section class="stats" aria-label="Este mes">
-    ${stat('Jornadas este mes', rm.dias)}
-    ${stat('Trabajadas este mes', fmtMin(rm.trabajadas))}
-    ${stat('Extra este mes', fmtMin(rm.extra), rm.extra ? 'extra' : '')}
-    ${stat('Extra sin cobrar', fmtMin(pend), pend ? 'extra' : '')}
-  </section>
-  ${pend ? `<div class="actions"><button type="button" class="btn" data-action="extras">${ico('check')}Apuntar horas extra cobradas</button></div>` : ''}
+
+  ${vacia ? '' : `<div class="sec-head"><h2>${esc(cap(fecha(new Date(), { month: 'long' })))}</h2><button type="button" class="link" data-ir="resumen">Ver resumen</button></div>
+  <section class="panel" aria-label="Este mes">
+    <div class="figs">
+      ${fig('Jornadas', rm.dias)}
+      ${fig('Trabajadas', fmtMin(rm.trabajadas))}
+      ${fig('Extra', fmtMin(rm.extra), rm.extra ? 'extra' : '')}
+    </div>
+    ${pend ? `<div class="panel-row"><span><b class="extra">${fmtMin(pend)}</b> extra sin cobrar</span><button type="button" class="btn compact" data-action="extras">${ico('check')}Apuntar cobradas</button></div>` : ''}
+  </section>`}
   </div><div class="col">
   <div class="sec-head"><h2>Últimos registros</h2>${state.registros.length ? '<button type="button" class="link" data-ir="registro">Ver todo</button>' : ''}</div>
   ${vacia ? ejemplo() : lista(ordenados().slice(0, 5), '')}
@@ -350,15 +433,16 @@ function vRegistro() {
   return `
   <h1 class="page-title">Registro</h1>
   <div class="cols ancho-der"><div class="col fija">
-  ${selectorMes(fmtMes(mes))}
-  <section class="stats four" aria-label="Totales del mes">
-    ${stat('Jornadas', r.dias)}
-    ${stat('Trabajadas', fmtMin(r.trabajadas))}
-    ${stat(r.librado ? 'Saldo del mes' : 'Acumuladas', `${neto > 0 && r.librado ? '+' : ''}${fmtMin(neto)}`, neto > 0 ? 'good' : '')}
-    ${stat('Extra', fmtMin(r.extra), r.extra ? 'extra' : '')}
-  </section>
+  ${selectorMes(fmtMes(mes), regs.length ? plural(r.dias, 'jornada', 'jornadas') : '')}
+  ${volverAHoy('mes')}
+  ${regs.length ? `<section class="panel" aria-label="Totales del mes">
+    <div class="figs">
+      ${fig('Trabajadas', fmtMin(r.trabajadas))}
+      ${fig(r.librado ? 'Saldo del mes' : 'Acumuladas', `${neto > 0 ? '+' : ''}${fmtMin(neto)}`, neto > 0 ? 'good' : neto < 0 ? 'neg' : '')}
+      ${fig('Extra', fmtMin(r.extra), r.extra ? 'extra' : '')}
+    </div>
+  </section>` : ''}
   ${r.librado ? `<p class="help flush">Saldo del mes: <b class="good">+${fmtMin(r.acumulada)}</b> acumuladas menos ${fmtMin(r.librado)} libradas.</p>` : ''}
-  ${regs.length ? `<p class="help flush leyenda"><span class="tira" aria-hidden="true"><i style="--f:100%"></i></span>Cada barra es una hora que suma al anillo. El anillo tachado es un día librado.</p>` : ''}
   </div><div class="col">
   ${lista(regs, `Sin citación en ${fmtMes(mes).toLowerCase()}: no hay nada apuntado este mes.`)}
   </div></div>`;
@@ -367,12 +451,15 @@ function vRegistro() {
 function fmtSemana(lunes) {
   const a = parseFecha(lunes);
   const b = parseFecha(moverDia(lunes, 6));
-  const dm = (d, conMes) => d.toLocaleDateString('es-ES', conMes ? { day: 'numeric', month: 'short' } : { day: 'numeric' }).replace('.', '');
+  const dm = (d, conMes) => fecha(d, conMes ? { day: 'numeric', month: 'short' } : { day: 'numeric' }).replace('.', '');
   return `${dm(a, a.getMonth() !== b.getMonth())} – ${dm(b, true)} ${b.getFullYear()}`;
 }
 
-const barraPeriodo = () => `<div class="chip-bar" role="group" aria-label="Periodo">
-    ${[['semana', 'Semana'], ['mes', 'Mes'], ['año', 'Año']].map(([v, n]) => `<button type="button" class="chip-btn ${modoResumen === v ? 'on' : ''}" data-modo="${v}" aria-pressed="${modoResumen === v}">${n}</button>`).join('')}
+const MODOS = [['semana', 'Semana'], ['mes', 'Mes'], ['año', 'Año']];
+/** Semana, mes o año: una pastilla que se desliza hasta el elegido. */
+const barraPeriodo = () => `<div class="seg" role="group" aria-label="Periodo" style="--n:${MODOS.length};--i:${MODOS.findIndex(([v]) => v === modoResumen)}">
+    <span class="seg-thumb" aria-hidden="true"></span>
+    ${MODOS.map(([v, n]) => `<button type="button" class="${modoResumen === v ? 'on' : ''}" data-modo="${v}" aria-pressed="${modoResumen === v}">${n}</button>`).join('')}
   </div>`;
 
 /** La semana con las mismas columnas que la hoja de la productora, para copiarla tal cual. */
@@ -382,7 +469,7 @@ function vSemana() {
   const vacio = '<td class="dim">·</td>';
   const filas = p.dias.map((d) => {
     const f = parseFecha(d.fecha);
-    const dia = `<th scope="row"><span class="p-dow">${f.toLocaleDateString('es-ES', { weekday: 'short' }).replace('.', '')}</span> ${f.getDate()}/${f.getMonth() + 1}</th>`;
+    const dia = `<th scope="row"><span class="p-dow">${diaSemana(f)}</span> ${f.getDate()}/${f.getMonth() + 1}</th>`;
     const saldo = `${d.compensadas ? `<td class="neg">${h1(d.compensadas)}</td>` : vacio}${d.acumuladas ? `<td class="good">${h1(d.acumuladas)}</td>` : vacio}${d.extras ? `<td class="extra">${h1(d.extras)}</td>` : vacio}`;
     if (d.realizadas == null) {
       return `<tr class="${d.fecha === hoy ? 'hoy' : ''}">${dia}<td colspan="5" class="p-texto">${esc(d.texto)}</td>${saldo}</tr>`;
@@ -396,6 +483,7 @@ function vSemana() {
   <h1 class="page-title">Resumen</h1>
   ${barraPeriodo()}
   ${selectorMes(fmtSemana(semana))}
+  ${volverAHoy('semana')}
   <p class="help flush">Las mismas columnas que la hoja semanal de producción, para copiarla sin hacer cuentas.</p>
   <div class="parte-wrap" tabindex="0" role="region" aria-label="Parte semanal">
     <table class="parte">
@@ -437,12 +525,13 @@ function vResumen() {
   const diaMin = (Number(S().horasDiaLibre) || 0) * 60;
   const proyectos = r.proyectos.map((p) => `<li class="proj">
       <div class="proj-head"><span class="proj-name">${esc(p.proyecto)}</span><span class="proj-days">${plural(p.dias, 'jornada', 'jornadas')}</span></div>
-      <div class="proj-meta">${fmtMin(p.trabajadas)} trabajadas</div>
-      <div class="chips">
+      ${r.proyectos.length > 1 && r.trabajadas ? `<div class="proj-bar" aria-hidden="true"><i style="--p:${Math.round((p.trabajadas / r.trabajadas) * 100)}%"></i></div>` : ''}
+      <div class="proj-meta">${fmtMin(p.trabajadas)} trabajadas${r.proyectos.length > 1 && r.trabajadas ? `, el ${Math.round((p.trabajadas / r.trabajadas) * 100)} % del periodo` : ''}</div>
+      ${p.acumulada || p.extra || p.extraPendiente ? `<div class="chips">
         ${p.acumulada ? `<span class="chip good">+${fmtMin(p.acumulada)} acumuladas</span>` : ''}
         ${p.extra ? `<span class="chip extra">+${fmtMin(p.extra)} extra</span>` : ''}
         ${p.extraPendiente ? `<span class="chip">${fmtMin(p.extraPendiente)} sin cobrar</span>` : ''}
-      </div>
+      </div>` : ''}
     </li>`).join('');
 
   return `
@@ -450,20 +539,21 @@ function vResumen() {
   <div class="cols"><div class="col fija">
   ${barraPeriodo()}
   ${selectorMes(label)}
-  <section class="stats six con-lead" aria-label="Totales">
-    <div class="stat lead">
-      <span class="stat-l">Horas acumuladas</span>
-      <span class="stat-v ${r.acumulada ? 'good' : ''}">${fmtMin(r.acumulada)}</span>
-      ${filaDias(r, diaMin)}
-      <span class="stat-n">${r.acumulada >= diaMin && diaMin ? `Dan para <b>${plural(Math.floor(r.acumulada / diaMin), 'día libre', 'días libres')}</b>${r.acumulada % diaMin ? ` y ${fmtMin(r.acumulada % diaMin)}` : ''}${r.diasLibres ? `. Has librado <b>${plural(r.diasLibres, 'día', 'días')}</b> (anillo tachado)` : ''}.` : `Cada ${fmtMin(diaMin)} acumuladas son un día libre.${r.diasLibres ? ` Has librado <b>${plural(r.diasLibres, 'día', 'días')}</b> (anillo tachado).` : ''}`}</span>
-    </div>
-    ${stat('Jornadas', r.dias)}
-    ${stat('Horas trabajadas', fmtMin(r.trabajadas))}
-    ${stat('Días librados', `${r.diasLibres}<small>${r.librado ? ` · ${fmtMin(r.librado)}` : ''}</small>`)}
-    ${stat('Extra cobrada', fmtMin(r.extraCobrada), r.extraCobrada ? 'paid' : '')}
-    ${stat('Extra sin cobrar', fmtMin(r.extraPendiente), r.extraPendiente ? 'extra' : '')}
-    ${r.cargas || r.descargas || r.jefes || r.bonus ? stat('Cargas y descargas', `${r.cargas} y ${r.descargas}`) + stat(`Bonus${r.jefes ? ` · ${plural(r.jefes, 'día', 'días')} de jefe` : ''}`, euros(r.bonus), r.bonus ? 'good' : '') : ''}
+  ${volverAHoy(modoResumen)}
+  <section class="panel lead" aria-label="Horas acumuladas">
+    <span class="fig-l">Horas acumuladas</span>
+    <span class="lead-v ${r.acumulada ? 'good' : ''}">${cifra(r.acumulada)}</span>
+    ${filaDias(r, diaMin)}
+    <span class="lead-n">${r.acumulada >= diaMin && diaMin ? `Dan para <b>${plural(Math.floor(r.acumulada / diaMin), 'día libre', 'días libres')}</b>${r.acumulada % diaMin ? ` y ${fmtMin(r.acumulada % diaMin)}` : ''}${r.diasLibres ? `. Has librado <b>${plural(r.diasLibres, 'día', 'días')}</b> (anillo tachado)` : ''}.` : `Cada ${fmtMin(diaMin)} acumuladas son un día libre.${r.diasLibres ? ` Has librado <b>${plural(r.diasLibres, 'día', 'días')}</b> (anillo tachado).` : ''}`}</span>
   </section>
+  <dl class="panel libro" aria-label="Totales">
+    ${linea('Jornadas', r.dias)}
+    ${linea('Horas trabajadas', fmtMin(r.trabajadas))}
+    ${linea('Días librados', `${r.diasLibres}${r.librado ? `<small> · ${fmtMin(r.librado)}</small>` : ''}`)}
+    ${linea('Extra cobrada', fmtMin(r.extraCobrada), r.extraCobrada ? 'paid' : '')}
+    ${linea('Extra sin cobrar', fmtMin(r.extraPendiente), r.extraPendiente ? 'extra' : '')}
+    ${r.cargas || r.descargas || r.jefes || r.bonus ? linea('Cargas y descargas', `${r.cargas} y ${r.descargas}`) + linea(`Bonus${r.jefes ? ` · ${plural(r.jefes, 'día', 'días')} de jefe` : ''}`, euros(r.bonus), r.bonus ? 'good' : '') : ''}
+  </dl>
   ${r.extra ? `<div class="actions"><button type="button" class="btn" data-action="extras">${ico('check')}Apuntar horas extra cobradas</button></div>` : ''}
   </div><div class="col">
   <div class="sec-head"><h2>Por proyecto</h2></div>
@@ -512,13 +602,13 @@ function vAjustes() {
 
   return `
   <h1 class="page-title">Ajustes</h1>
-  <nav class="chip-bar indice" aria-label="Ir a una sección de Ajustes">
-    ${[['perfiles', 'Perfiles'], ['pantalla', 'Pantalla'], ['tipos', 'Tipos de jornada'], ['plantillas', 'Plantillas'], ['horas', 'Horas'], ['excel', 'Excel'], ['carga', 'Carga y descarga'], ['copia', 'Copia']]
-      .map(([id, n]) => `<button type="button" class="chip-btn" data-sec="sec-${id}">${n}</button>`).join('')}
-  </nav>
+  <nav class="indice" aria-label="Ir a una sección de Ajustes"><div class="chip-bar">
+    ${[...(nube.disponible() ? [['nube', 'Nube']] : []), ['perfiles', 'Perfiles'], ['pantalla', 'Pantalla'], ['tipos', 'Tipos de jornada'], ['plantillas', 'Plantillas'], ['horas', 'Horas'], ['excel', 'Excel'], ['carga', 'Carga y descarga'], ['copia', 'Copia']]
+      .map(([id, n], i) => `<button type="button" class="chip-btn${i ? '' : ' on'}" data-sec="sec-${id}">${n}</button>`).join('')}
+  </div></nav>
   <div class="cols"><div class="col">
 
-  ${nube.disponible() ? `<h2>Nube</h2><div id="nube-sec">${contenidoNube()}</div>` : ''}
+  ${nube.disponible() ? `<h2 id="sec-nube">Nube</h2><div id="nube-sec">${contenidoNube()}</div>` : ''}
 
   <h2 id="sec-perfiles">Perfiles</h2>
   <p class="help">Cada perfil lleva sus propias jornadas y ajustes: otra persona, otro trabajo o uno de pruebas para trastear sin tocar tus datos.</p>
@@ -592,14 +682,20 @@ function vAjustes() {
 
 const VISTAS = { inicio: vInicio, registro: vRegistro, resumen: vResumen, ajustes: vAjustes };
 
-function render() {
-  aplicarApariencia();
-  document.body.dataset.tab = tab;
-  app.innerHTML = VISTAS[tab]();
+function pintarCabecera() {
   const bp = $('#btn-perfil');
   bp.hidden = perfiles.lista.length < 2;
   bp.innerHTML = `${ico('user')}<span>${esc(perfilActivo().nombre)}</span>`;
   bp.setAttribute('aria-label', `Perfil: ${perfilActivo().nombre}. Cambiar de perfil`);
+}
+
+function render() {
+  aplicarApariencia();
+  document.body.dataset.tab = tab;
+  app.innerHTML = VISTAS[tab]();
+  app.classList.add('lista');
+  recien = null; // la fila nueva ya se ha iluminado
+  pintarCabecera();
   $$('.nav button').forEach((b) => {
     const on = b.dataset.tab === tab;
     b.classList.toggle('on', on);
@@ -607,8 +703,8 @@ function render() {
     else b.removeAttribute('aria-current');
   });
   moverLente();
-  const bv = resumenBolsa(state.registros, S());
-  bolsaVista = { dias: bv.diasDisponibles, resto: bv.resto };
+  bolsaVista = { dias: bolsa().diasDisponibles, resto: bolsa().resto };
+  if (tab === 'ajustes') marcarSeccion();
 }
 
 /** Coloca la "lente" de cristal sobre la pestaña activa (se desliza gracias a la transición CSS). */
@@ -629,16 +725,130 @@ function moverLente(forzar) {
 addEventListener('resize', () => moverLente(true));
 document.fonts?.ready.then(() => moverLente(true));
 
+/* ---------- Movimiento ---------- */
+
 const sinMovimiento = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const SALIDA = 'cubic-bezier(.2, .8, .2, 1)';
+const MUELLE = 'cubic-bezier(.3, 1.25, .5, 1)';
+
+/** La vista nueva entra desde el lado de su pestaña (dir −1 o 1), como si las pestañas estuvieran una al lado de otra. */
+function entrar(dir) {
+  if (sinMovimiento()) return;
+  app.animate([{ opacity: 0, transform: `translateX(${dir * 18}px)` }, { opacity: 1, transform: 'none' }], { duration: 280, easing: SALIDA });
+}
+
+/** Al cambiar de mes, semana o año, lo de debajo del selector entra desde el lado hacia el que vas (0: sube un poco). */
+function deslizarPeriodo(dir) {
+  if (sinMovimiento()) return;
+  const desde = dir ? `translateX(${dir * 16}px)` : 'translateY(8px)';
+  for (const el of $$('.month ~ *, .col.fija ~ .col > *', app)) el.animate([{ opacity: 0, transform: desde }, { opacity: 1, transform: 'none' }], { duration: 240, easing: SALIDA });
+}
+
+/* ---------- Pestañas, historial y botón «atrás» ----------
+ * Desde Inicio, abrir otra pestaña o una hoja apunta un paso en el historial del navegador. Así el botón
+ * «atrás» del móvil (o el gesto de deslizar desde el borde) cierra la hoja o vuelve a Inicio en vez de
+ * sacarte de la app.
+ */
+
+// history.back() no es inmediato: mientras llega, lo siguiente que toque el historial espera su turno.
+let vueltaPendiente = false;
+let hojaApilada = false;
+const trasVuelta = [];
+function volverAtras() {
+  vueltaPendiente = true;
+  history.back();
+  setTimeout(finVuelta, 700); // por si el navegador no avisa
+}
+function finVuelta() {
+  if (!vueltaPendiente) return;
+  vueltaPendiente = false;
+  trasVuelta.splice(0).forEach((fn) => fn());
+}
+const sinVuelta = (fn) => (vueltaPendiente ? trasVuelta.push(fn) : fn());
+const estadoDe = (t, sobre) => (sobre && t !== 'inicio' ? { tab: t, sobre: true } : { tab: t });
+/** Safari limita cuántas veces se puede tocar el historial: si se niega, la app sigue igual. */
+function historial(metodo, estado, url) {
+  try {
+    history[metodo](estado, '', url);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+addEventListener('popstate', (e) => {
+  if (vueltaPendiente) return finVuelta();
+  if (sheet.open) {
+    // «Atrás» con una hoja abierta: se cierra la hoja y te quedas donde estabas.
+    const apilada = hojaApilada;
+    hojaApilada = false;
+    cerrarHoja();
+    if (apilada) return;
+  }
+  const t = TABS.includes(e.state?.tab) ? e.state.tab : tabDeUrl();
+  if (t !== tab) mostrar(t);
+});
+
+/** Por dónde ibas en cada pestaña, para volver al mismo sitio. */
+const scrollDe = {};
 
 function irA(t) {
-  const cambia = t !== tab;
+  sinVuelta(() => {
+    // Tocar la pestaña en la que ya estás te sube al principio.
+    if (t === tab) return window.scrollTo({ top: 0, behavior: sinMovimiento() ? 'auto' : 'smooth' });
+    if (t === 'inicio' && history.state?.sobre) {
+      mostrar(t);
+      return volverAtras();
+    }
+    if (tab === 'inicio') historial('pushState', estadoDe(t, true), urlDe(t));
+    else historial('replaceState', estadoDe(t, history.state?.sobre), urlDe(t));
+    mostrar(t);
+  });
+}
+
+function mostrar(t) {
+  const dir = Math.sign(TABS.indexOf(t) - TABS.indexOf(tab)) || 1;
+  scrollDe[tab] = window.scrollY;
   tab = t;
   render();
-  window.scrollTo(0, 0);
-  // La vista nueva entra subiendo un poco, para que el cambio de pestaña no sea un corte seco.
-  if (cambia && !sinMovimiento()) app.animate([{ opacity: 0, transform: 'translateY(0.75rem)' }, { opacity: 1, transform: 'none' }], { duration: 240, easing: 'cubic-bezier(.2,.8,.2,1)' });
+  window.scrollTo(0, scrollDe[t] || 0);
+  entrar(dir);
+  if (!sinMovimiento()) $(`.nav [data-tab="${t}"] .nav-ico`)?.animate([{ transform: 'none' }, { transform: 'translateY(-3px) scale(1.14)', offset: 0.4 }, { transform: 'none' }], { duration: 380, easing: MUELLE });
 }
+
+/* ---------- Índice de Ajustes: marca la sección por la que vas ---------- */
+
+let seccionFija = 0; // tras tocar un chip, no se cambia la marca hasta que acaba el desplazamiento
+function marcarSeccion(elegida) {
+  const chips = $$('.indice [data-sec]', app);
+  if (!chips.length || !chips[0].offsetParent) return; // en el ordenador el índice no se ve
+  let actual = elegida;
+  if (!actual) {
+    if (Date.now() < seccionFija) return;
+    const tope = $('.indice', app).getBoundingClientRect().bottom + 32;
+    actual = chips[0];
+    for (const c of chips) if (document.getElementById(c.dataset.sec)?.getBoundingClientRect().top <= tope) actual = c;
+    if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2) actual = chips[chips.length - 1];
+  }
+  if (actual.classList.contains('on')) return;
+  chips.forEach((c) => {
+    c.classList.toggle('on', c === actual);
+    if (c === actual) c.setAttribute('aria-current', 'true');
+    else c.removeAttribute('aria-current');
+  });
+  // El chip marcado se queda a la vista dentro de la fila.
+  const barra = actual.parentElement;
+  barra.scrollTo({ left: actual.offsetLeft - barra.offsetLeft - 16, behavior: sinMovimiento() ? 'auto' : 'smooth' });
+}
+let espiaPendiente = false;
+addEventListener('scroll', () => {
+  if (tab !== 'ajustes' || espiaPendiente) return;
+  espiaPendiente = true;
+  requestAnimationFrame(() => {
+    espiaPendiente = false;
+    if (tab === 'ajustes') marcarSeccion();
+  });
+}, { passive: true });
 
 /* ---------- Formularios (hoja) ---------- */
 
@@ -847,10 +1057,17 @@ function abrirJornada(reg) {
     else delete obj.plantilla;
     if (reg) state.registros = state.registros.map((x) => (x.id === reg.id ? obj : x));
     else state.registros.push(obj);
+    guardado(obj);
     persistir(nuevo ? 'Jornada guardada' : 'Cambios guardados');
   });
   preview();
   abrirHoja();
+}
+
+/** Tras guardar un registro: su fila se ilumina y, si estás en Registro, se va al mes en el que cae. */
+function guardado(obj) {
+  recien = obj.id;
+  if (tab === 'registro' && obj.fecha) mes = obj.fecha.slice(0, 7);
 }
 
 function leerJornada(f) {
@@ -930,6 +1147,7 @@ function abrirLibre(reg) {
     const obj = { ...(reg || { id: nuevoId(), creado: Date.now() }), ...d, kind: 'libre' };
     if (reg) state.registros = state.registros.map((x) => (x.id === reg.id ? obj : x));
     else state.registros.push(obj);
+    guardado(obj);
     persistir(nuevo ? 'Día libre guardado' : 'Cambios guardados');
   });
   preview();
@@ -967,6 +1185,7 @@ function abrirAjuste(reg) {
     const obj = { ...(reg || { id: nuevoId(), creado: Date.now() }), ...d, kind: 'ajuste' };
     if (reg) state.registros = state.registros.map((x) => (x.id === reg.id ? obj : x));
     else state.registros.push(obj);
+    guardado(obj);
     persistir(nuevo ? 'Guardado' : 'Cambios guardados');
   });
   abrirHoja();
@@ -975,6 +1194,7 @@ function abrirAjuste(reg) {
 /* ---------- Horas extra cobradas y sin cobrar ---------- */
 
 function abrirExtras() {
+  let pintarCobrados = () => '';
   const pintar = () => {
     const meses = extrasPorMes(state.registros, S());
     const pend = meses.reduce((t, m) => t + m.pendiente, 0);
@@ -988,11 +1208,13 @@ function abrirExtras() {
     : `<button type="button" class="link" data-xmes="${m.mes}" data-pagar="0">Deshacer</button>`}
       </div>
       <ul class="xdias">${m.dias.map((d) => `<li><label class="check"><input type="checkbox" data-xdia="${esc(d.id)}" ${d.pagada ? 'checked' : ''}>
-        <span><b>${parseFecha(d.fecha).toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric' }).replace('.', '')}</b> · ${fmtMin(d.extra)}${d.notas ? ` <small>${esc(d.notas)}</small>` : ''}</span></label></li>`).join('')}</ul>
+        <span><b>${fecha(parseFecha(d.fecha), { weekday: 'short', day: 'numeric' }).replace('.', '')}</b> · ${fmtMin(d.extra)}${d.notas ? ` <small>${esc(d.notas)}</small>` : ''}</span></label></li>`).join('')}</ul>
     </section>`;
     const pendientes = meses.filter((m) => m.pendiente);
     const cobrados = meses.filter((m) => !m.pendiente);
-    const abierto = $('#x-cobrados')?.open;
+    const abierto = !!$('#x-cobrados')?.open;
+    // Con años de datos son cientos de filas: los meses ya cobrados no se pintan hasta que se despliegan.
+    pintarCobrados = () => cobrados.map(bloque).join('');
     sheet.innerHTML = `<div class="sheet-form" id="f-extras">
       <div class="grabber" aria-hidden="true"></div>
       <div class="sheet-head"><h3 id="sheet-title">Horas extra</h3><button type="button" class="link" data-close>Cerrar</button></div>
@@ -1002,8 +1224,11 @@ function abrirExtras() {
       </div>
       <p class="help flush">Marca cada día cuando te lo paguen, o el mes entero con «Cobradas».</p>
       ${pendientes.length ? pendientes.map(bloque).join('') : `<p class="empty-line">${meses.length ? 'No te deben ninguna hora extra.' : 'Todavía no has hecho horas extra.'}</p>`}
-      ${cobrados.length ? `<details id="x-cobrados" ${abierto ? 'open' : ''}><summary>Meses ya cobrados (${cobrados.length})</summary>${cobrados.map(bloque).join('')}</details>` : ''}
+      ${cobrados.length ? `<details id="x-cobrados" ${abierto ? 'open' : ''}><summary>Meses ya cobrados (${cobrados.length})</summary>${abierto ? pintarCobrados() : ''}</details>` : ''}
     </div>`;
+    $('#x-cobrados')?.addEventListener('toggle', (e) => {
+      if (e.target.open && !$('.xmes', e.target)) e.target.insertAdjacentHTML('beforeend', pintarCobrados());
+    });
   };
   const marcar = (filtro, pagada) => {
     state.registros = state.registros.map((r) => (r.kind === 'jornada' && filtro(r) ? { ...r, extraPagada: pagada } : r));
@@ -1026,7 +1251,7 @@ function abrirExtras() {
 
 /* ---------- Importar el Excel ---------- */
 
-const fechaLarga = (iso) => parseFecha(iso).toLocaleDateString('es-ES', { day: 'numeric', month: 'long', year: 'numeric' });
+const fechaLarga = (iso) => fecha(parseFecha(iso), { day: 'numeric', month: 'long', year: 'numeric' });
 
 async function importarExcel(archivo) {
   let hojas;
@@ -1080,9 +1305,10 @@ async function importarExcel(archivo) {
     state.registros = [...mios, ...nuevos];
     mes = i.ultimoMes;
     semana = lunesDe(i.hasta);
-    tab = 'inicio';
     persistir(`Excel importado: ${nuevos.length} registros`);
-    window.scrollTo(0, 0);
+    // Al cerrarse la hoja se vuelve a Inicio, arriba del todo, para ver el resultado.
+    scrollDe.inicio = 0;
+    sheet.addEventListener('close', () => irA('inicio'), { once: true });
   });
   abrirHoja();
 }
@@ -1096,6 +1322,7 @@ function usarPerfil(id) {
   state = cargar(id);
   mes = mesISO();
   semana = lunesDe(fechaISO());
+  momento = { tipo: 'inicio', desde: 0 }; // el anillo del otro perfil se enciende desde cero
   render();
   nube.activar(id, ganchosNube);
   toast(`Perfil «${perfilActivo().nombre}»`);
@@ -1125,25 +1352,121 @@ function borrarPerfil(id) {
   toast('Perfil borrado');
 }
 
+/* ---------- La hoja: abrir, cerrar y arrastrar ---------- */
+
+let cierre = null; // animación de cierre en marcha
+const hojaAbierta = () => sheet.open && !cierre;
+const hojaAbajo = () => matchMedia('(max-width: 699px)').matches; // en el móvil sale de abajo; en pantallas anchas va centrada
+
 function abrirHoja() {
-  sheet.showModal();
+  // Si la hoja anterior aún se estaba cerrando, se queda abierta con el contenido nuevo.
+  if (cierre) {
+    cierre.onfinish = null;
+    finCierre();
+  }
+  if (!sheet.open) sheet.showModal();
+  sheet.scrollTop = 0;
   document.body.classList.add('modal');
+  // Un paso en el historial, para que «atrás» cierre la hoja.
+  sinVuelta(() => {
+    if (sheet.open && !hojaApilada) hojaApilada = historial('pushState', { tab, hoja: true });
+  });
 }
+
+function finCierre() {
+  cierre?.cancel();
+  cierre = null;
+  sheet.classList.remove('cerrando');
+  sheet.style.transform = '';
+}
+
+/** Cierra la hoja bajándola (o desvaneciéndola en pantallas anchas). `desde`: cuánto se había arrastrado ya. */
+function cerrarHoja({ desde = 0 } = {}) {
+  if (!sheet.open || cierre) return;
+  if (sinMovimiento() || !sheet.animate) return sheet.close();
+  sheet.classList.add('cerrando');
+  cierre = sheet.animate(hojaAbajo()
+    ? [{ transform: `translateY(${desde}px)` }, { transform: 'translateY(100%)' }]
+    : [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(1rem) scale(0.97)' }],
+  { duration: hojaAbajo() ? 240 : 180, easing: 'cubic-bezier(.4, 0, 1, 1)', fill: 'forwards' });
+  cierre.onfinish = () => {
+    sheet.close();
+    finCierre();
+  };
+}
+
 sheet.addEventListener('close', () => {
+  finCierre();
   sheet.onclick = sheet.onchange = null;
   document.body.classList.remove('modal');
   const t = $('#toast');
   if (t && t.parentElement !== document.body) document.body.append(t);
-});
-sheet.addEventListener('click', (e) => {
-  if (e.target === sheet || e.target.closest('[data-close]')) sheet.close();
-  const borrar = e.target.closest('[data-borrar]');
-  if (borrar && confirm('¿Eliminar este registro?')) {
-    state.registros = state.registros.filter((x) => x.id !== borrar.dataset.borrar);
-    sheet.close();
-    persistir('Registro eliminado');
+  // La hoja se ha cerrado desde la pantalla (no con «atrás»): se quita su paso del historial.
+  if (hojaApilada) {
+    hojaApilada = false;
+    volverAtras();
   }
 });
+// Tecla Esc: se cierra con la misma animación.
+sheet.addEventListener('cancel', (e) => {
+  e.preventDefault();
+  cerrarHoja();
+});
+// Los formularios de la hoja se cierran solos al guardar; aquí se hace con la animación.
+sheet.addEventListener('submit', (e) => {
+  if (e.defaultPrevented) return;
+  e.preventDefault();
+  cerrarHoja();
+});
+sheet.addEventListener('click', (e) => {
+  if (e.target === sheet || e.target.closest('[data-close]')) cerrarHoja();
+  const borrar = e.target.closest('[data-borrar]');
+  const reg = borrar && state.registros.find((x) => x.id === borrar.dataset.borrar);
+  if (reg) {
+    // Se borra al momento y el aviso deja deshacerlo: es más rápido que preguntar antes.
+    state.registros = state.registros.filter((x) => x !== reg);
+    cerrarHoja();
+    persistir('Registro eliminado', {
+      accion: {
+        texto: 'Deshacer',
+        hacer() {
+          if (state.registros.some((x) => x.id === reg.id)) return;
+          state.registros = [...state.registros, reg];
+          recien = reg.id;
+          persistir('Registro recuperado');
+        },
+      },
+    });
+  }
+});
+
+/* Arrastrar el asa o el título hacia abajo cierra la hoja (con el dedo, en el móvil). */
+let arrastre = null;
+sheet.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'mouse' || cierre || !hojaAbajo()) return;
+  if (!e.target.closest('.grabber, .sheet-head') || e.target.closest('button')) return;
+  arrastre = { id: e.pointerId, y: e.clientY, dy: 0, t: e.timeStamp, v: 0 };
+  try { sheet.setPointerCapture(e.pointerId); } catch {}
+});
+sheet.addEventListener('pointermove', (e) => {
+  if (e.pointerId !== arrastre?.id) return;
+  const dy = Math.max(0, e.clientY - arrastre.y);
+  arrastre.v = (dy - arrastre.dy) / Math.max(1, e.timeStamp - arrastre.t); // píxeles por milisegundo
+  arrastre.dy = dy;
+  arrastre.t = e.timeStamp;
+  sheet.style.transform = dy ? `translateY(${dy}px)` : '';
+});
+function soltarHoja(e) {
+  if (e.pointerId !== arrastre?.id) return;
+  const { dy, v } = arrastre;
+  arrastre = null;
+  // Se cierra si se ha bajado bastante o si se ha soltado con impulso; si no, vuelve a su sitio.
+  if (e.type === 'pointerup' && (dy > Math.min(160, sheet.offsetHeight * 0.3) || (v > 0.5 && dy > 24))) return cerrarHoja({ desde: dy });
+  sheet.style.transform = '';
+  if (dy && !sinMovimiento()) sheet.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 260, easing: SALIDA });
+}
+sheet.addEventListener('pointerup', soltarHoja);
+sheet.addEventListener('pointercancel', soltarHoja);
 
 /* ---------- Nube ---------- */
 
@@ -1166,8 +1489,8 @@ function hace(ms) {
   if (min < 1) return 'ahora mismo';
   if (min < 60) return `hace ${min} min`;
   const d = new Date(ms);
-  const hora = d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
-  return fechaISO(d) === fechaISO() ? `hoy a las ${hora}` : `${d.toLocaleDateString('es-ES', { day: 'numeric', month: 'short' })} a las ${hora}`;
+  const hora = fecha(d, { hour: '2-digit', minute: '2-digit' });
+  return fechaISO(d) === fechaISO() ? `hoy a las ${hora}` : `${fecha(d, { day: 'numeric', month: 'short' })} a las ${hora}`;
 }
 
 function contenidoNube() {
@@ -1227,7 +1550,7 @@ function abrirCuenta() {
     error('');
     try {
       await nube.entrarConGoogle();
-      if (sheet.open && $('#f-nube', sheet)) sheet.close();
+      if (sheet.open && $('#f-nube', sheet)) cerrarHoja();
     } catch (err) {
       if (!nube.cancelado(err)) error(nube.mensajeError(err));
       botones.forEach((x) => (x.disabled = false));
@@ -1256,7 +1579,7 @@ function abrirCuenta() {
     error('');
     try {
       await nube.entrar(f.email.value, f.clave.value, accion === 'crear');
-      if (sheet.open && $('#f-nube', sheet)) sheet.close();
+      if (sheet.open && $('#f-nube', sheet)) cerrarHoja();
     } catch (err) {
       error(nube.mensajeError(err));
       botones.forEach((b) => (b.disabled = false));
@@ -1273,7 +1596,7 @@ function elegirNube({ aqui, nube: enNube, email }) {
     // Si sigue abierta la hoja de entrar, primero se cierra (el evento 'close' llega después).
     if (sheet.open) {
       sheet.addEventListener('close', () => setTimeout(() => elegirNube({ aqui, nube: enNube, email }).then(resolver)), { once: true });
-      sheet.close();
+      cerrarHoja();
       return;
     }
     sheet.innerHTML = `<form method="dialog" class="sheet-form" id="f-elegir">
@@ -1315,7 +1638,10 @@ $('.nav').addEventListener('click', (e) => {
   if (b) irA(b.dataset.tab);
 });
 $('#btn-add').addEventListener('click', () => abrirJornada());
-$('#btn-perfil').addEventListener('click', () => irA('ajustes'));
+$('#btn-perfil').addEventListener('click', () => {
+  if (tab !== 'ajustes') irA('ajustes');
+  sinVuelta(() => document.getElementById('sec-perfiles')?.scrollIntoView({ block: 'start' }));
+});
 
 function descargar(nombre, contenido, tipo) {
   const url = URL.createObjectURL(new Blob([contenido], { type: tipo }));
@@ -1334,19 +1660,48 @@ app.addEventListener('click', (e) => {
     return;
   }
   const sec = e.target.closest('[data-sec]');
-  if (sec) return document.getElementById(sec.dataset.sec)?.scrollIntoView({ behavior: sinMovimiento() ? 'auto' : 'smooth', block: 'start' });
+  if (sec) {
+    seccionFija = Date.now() + 900;
+    marcarSeccion(sec);
+    return document.getElementById(sec.dataset.sec)?.scrollIntoView({ behavior: sinMovimiento() ? 'auto' : 'smooth', block: 'start' });
+  }
   const ir = e.target.closest('[data-ir]');
-  if (ir) return irA(ir.dataset.ir);
+  if (ir) {
+    // «Ver resumen» lleva al mes en curso; «Ver todo», al mes del último registro.
+    mes = (ir.dataset.ir === 'registro' && ordenados()[0]?.fecha.slice(0, 7)) || mesISO();
+    if (ir.dataset.ir === 'resumen') modoResumen = 'mes';
+    scrollDe[ir.dataset.ir] = 0;
+    return irA(ir.dataset.ir);
+  }
   const m = e.target.closest('[data-mes]');
   if (m) {
-    if (tab === 'resumen' && modoResumen === 'semana') semana = moverDia(semana, 7 * Number(m.dataset.mes));
-    else mes = moverMes(mes, Number(m.dataset.mes) * (tab === 'resumen' && modoResumen === 'año' ? 12 : 1));
-    return render();
+    const paso = Number(m.dataset.mes);
+    if (tab === 'resumen' && modoResumen === 'semana') semana = moverDia(semana, 7 * paso);
+    else mes = moverMes(mes, paso * (tab === 'resumen' && modoResumen === 'año' ? 12 : 1));
+    render();
+    deslizarPeriodo(paso);
+    // El botón pulsado es nuevo tras repintar: se le devuelve el foco para seguir con el teclado.
+    return $(`[data-mes="${paso}"]`, app)?.focus({ preventScroll: true });
+  }
+  if (e.target.closest('[data-hoy]')) {
+    const antes = tab === 'resumen' && modoResumen === 'semana' ? semana : mes;
+    mes = mesISO();
+    semana = lunesDe(fechaISO());
+    render();
+    return deslizarPeriodo(antes < (tab === 'resumen' && modoResumen === 'semana' ? semana : mes) ? 1 : -1);
   }
   const modo = e.target.closest('[data-modo]');
   if (modo) {
+    const antes = MODOS.findIndex(([v]) => v === modoResumen);
     modoResumen = modo.dataset.modo;
-    return render();
+    const ahora = MODOS.findIndex(([v]) => v === modoResumen);
+    render();
+    // La pastilla se desliza desde el periodo anterior hasta el elegido.
+    if (!sinMovimiento() && antes !== ahora) {
+      $('.seg-thumb', app)?.animate([{ transform: `translateX(${antes * 100}%)` }, { transform: `translateX(${ahora * 100}%)` }], { duration: 320, easing: MUELLE });
+      deslizarPeriodo(0);
+    }
+    return $(`[data-modo="${modoResumen}"]`, app)?.focus({ preventScroll: true });
   }
   const a = e.target.closest('[data-action]');
   if (!a) return;
@@ -1418,9 +1773,9 @@ app.addEventListener('change', (e) => {
   }
   if (el.dataset.perfilNombre) {
     const p = perfiles.lista.find((x) => x.id === el.dataset.perfilNombre);
-    if (p) p.nombre = el.value.trim() || p.nombre;
+    if (p) el.value = p.nombre = el.value.trim() || p.nombre;
     guardarPerfiles(perfiles);
-    render();
+    pintarCabecera();
     return toast('Nombre guardado');
   }
   if (el.dataset.plantillaNombre) {
@@ -1431,23 +1786,27 @@ app.addEventListener('change', (e) => {
       el.value = p.nombre;
       return toast(nombre ? 'Ya hay otra plantilla con ese nombre.' : 'La plantilla necesita un nombre.', true);
     }
-    p.nombre = nombre;
-    return persistir('Nombre guardado');
+    el.value = p.nombre = nombre;
+    return persistir('Nombre guardado', { pintar: false });
   }
+  // Los campos de Ajustes ya enseñan su valor: se guarda sin repintar, para no perder el sitio ni el teclado.
   if (el.dataset.setStr) {
     S()[el.dataset.setStr] = el.value;
-    return persistir();
+    persistir('', { pintar: false });
+    aplicarApariencia();
+    return moverLente(true); // con otra letra, las pestañas cambian de tamaño
   }
   if (el.dataset.set) {
     const k = el.dataset.set;
     S()[k] = el.type === 'checkbox' ? el.checked : el.tagName === 'SELECT' ? Number(el.value) : Number(el.value) || 0;
     if (k === 'horasDiaLibre' && S()[k] <= 0) S()[k] = 8;
-    return persistir('Ajuste guardado');
+    if (el.type !== 'checkbox' && el.tagName !== 'SELECT') el.value = S()[k];
+    return persistir('Ajuste guardado', { pintar: false });
   }
   if (el.dataset.tipo) {
     const t = S().tipos[Number(el.closest('[data-i]').dataset.i)];
-    t[el.dataset.tipo] = el.dataset.tipo === 'nombre' ? el.value.trim() || t.nombre : Math.max(0, Number(el.value) || 0);
-    return persistir('Ajuste guardado');
+    el.value = t[el.dataset.tipo] = el.dataset.tipo === 'nombre' ? el.value.trim() || t.nombre : Math.max(0, Number(el.value) || 0);
+    return persistir('Ajuste guardado', { pintar: false });
   }
 });
 
@@ -1456,6 +1815,9 @@ app.addEventListener('change', (e) => {
 // En el iPhone, sin esto los botones no reaccionan al dedo (:active) y la app parece que tarda en responder.
 document.addEventListener('touchstart', () => {}, { passive: true });
 
+// El historial arranca diciendo en qué pestaña estás; al moverse por él la app coloca la página.
+historial('replaceState', estadoDe(tab, history.state?.sobre), urlDe(tab));
+if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 render();
 pedirPersistencia();
 nube.onCambio(() => {
