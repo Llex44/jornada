@@ -7,13 +7,13 @@
   <title>Página no encontrada · MiGaffer</title>
   <meta name="description" content="Esta página no existe. Vuelve al inicio de MiGaffer.">
   <style>
-    @font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 400 800; font-display: swap; src: url("/jornada/fonts/atkinson-next.woff2") format("woff2"), url("/fonts/atkinson-next.woff2") format("woff2"); }
-    :root { --bg: #fff; --surface: #f2f2f2; --fg: #0f0f0f; --fg-2: #5c5c5c; --line: rgb(0 0 0 / .1); --accent: #f59a0c; --focus: #1a73e8; color-scheme: light dark; }
-    @media (prefers-color-scheme: dark) { :root { --bg: #0f0f0f; --surface: #222; --fg: #f1f1f1; --fg-2: #ababab; --line: rgb(255 255 255 / .12); --accent: #ffad33; --focus: #8ab4f8; } }
+    @font-face { font-family: "Inter"; font-weight: 400 700; font-display: swap; src: url("/jornada/fonts/inter.woff2") format("woff2"), url("/fonts/inter.woff2") format("woff2"); }
+    :root { --bg: #f5f6f8; --surface: #fff; --fg: #0e1420; --fg-2: #5a6473; --line: rgb(14 20 32 / .09); --accent: #f7a511; --focus: #2f6fed; color-scheme: light dark; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #0b0d10; --surface: #15181d; --fg: #eef0f3; --fg-2: #939cab; --line: rgb(255 255 255 / .09); --accent: #ffb02e; --focus: #8ab4f8; } }
     * { box-sizing: border-box; }
     body { margin: 0; min-height: 100dvh; display: grid; place-items: center; padding: 1.5rem; background: var(--bg); color: var(--fg);
-      font: 1.0625rem/1.45 "Atkinson Hyperlegible Next", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
-    main { width: min(30rem, 100%); background: var(--surface); border-radius: 1.5rem; padding: 2rem 1.5rem 1.5rem; display: flex; flex-direction: column; align-items: center; gap: .75rem; text-align: center; }
+      font: 1rem/1.45 "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+    main { width: min(30rem, 100%); background: var(--surface); border-radius: 1.25rem; box-shadow: 0 0 0 1px var(--line); padding: 2rem 1.5rem 1.5rem; display: flex; flex-direction: column; align-items: center; gap: .75rem; text-align: center; }
     .ring { position: relative; width: 9rem; height: 9rem; }
     .ring svg { width: 100%; height: 100%; transform: rotate(-90deg); }
     .ring path { fill: none; stroke-width: 9; }
@@ -23,14 +23,14 @@
     .ring .fg.falla { animation: encender .55s cubic-bezier(.3,.7,.3,1) .21s both, fundir 3.2s steps(1) 1.2s infinite; }
     @keyframes encender { 0% { stroke: #7a3300; opacity: .25; } 55% { stroke: #ffe2b0; opacity: 1; } 100% { opacity: 1; } }
     @keyframes fundir { 0%, 100% { opacity: 1; } 4% { opacity: .2; } 8% { opacity: 1; } 12% { opacity: .35; } 16% { opacity: 1; } 62% { opacity: .15; } 66% { opacity: 1; } }
-    .ring b { position: absolute; inset: 0; display: grid; place-content: center; font-size: 2.5rem; font-weight: 800; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
-    .eyebrow { margin: .5rem 0 0; font-size: .9375rem; font-weight: 700; color: var(--fg-2); }
-    h1 { margin: 0; font-size: 1.75rem; line-height: 1.15; font-weight: 800; letter-spacing: -.02em; text-wrap: balance; }
+    .ring b { position: absolute; inset: 0; display: grid; place-content: center; font-size: 2.5rem; font-weight: 600; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
+    .eyebrow { margin: .5rem 0 0; font-size: .875rem; font-weight: 500; color: var(--fg-2); }
+    h1 { margin: 0; font-size: 1.625rem; line-height: 1.15; font-weight: 700; letter-spacing: -.03em; text-wrap: balance; }
     p { margin: 0; color: var(--fg-2); max-width: 32ch; }
-    a.btn { margin-top: .75rem; display: inline-flex; align-items: center; justify-content: center; gap: .5rem; width: 100%; min-height: 3.25rem; padding: 0 1.25rem; border-radius: 999px;
-      background: var(--fg); color: var(--bg); font-weight: 700; text-decoration: none; transition: background-color .18s, color .18s, transform .18s cubic-bezier(.3,1.25,.5,1), box-shadow .18s; }
+    a.btn { margin-top: .75rem; display: inline-flex; align-items: center; justify-content: center; gap: .5rem; width: 100%; min-height: 3rem; padding: 0 1.25rem; border-radius: .75rem;
+      background: var(--fg); color: var(--bg); font-weight: 600; text-decoration: none; transition: background-color .18s, color .18s, transform .18s cubic-bezier(.3,1.25,.5,1), box-shadow .18s; }
     a.btn svg { width: 1.375rem; height: 1.375rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform .18s cubic-bezier(.3,1.25,.5,1); }
-    @media (hover: hover) { a.btn:hover { background: var(--accent); color: #0f0f0f; transform: translateY(-2px); box-shadow: 0 8px 20px rgb(245 154 12 / .35); } a.btn:hover svg { transform: translateX(-3px); } }
+    @media (hover: hover) { a.btn:hover { background: var(--accent); color: #1c1200; } a.btn:hover svg { transform: translateX(-3px); } }
     a.btn:active { transform: scale(.97); }
     :focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
     @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }

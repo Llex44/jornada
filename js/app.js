@@ -7,7 +7,7 @@ import { cargar, guardar, normalizar, pedirPersistencia, cargarPerfiles, guardar
 import * as nube from './nube.js';
 
 /** Sube este número junto con CACHE en sw.js: se ve al final de Ajustes para saber qué versión hay instalada. */
-const VERSION = 16;
+const VERSION = 17;
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -78,6 +78,7 @@ const ICON = {
   trash: '<path d="M4.5 7h15M10 4h4M6.5 7l1 13h9l1-13"/>',
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
   cloud: '<path d="M7 19h10.5a4 4 0 0 0 .5-7.97A6 6 0 0 0 6.6 9.2 5 5 0 0 0 7 19z"/>',
+  ajuste: '<path d="M12 4.5v8M8 8.5h8M8 18.5h8"/>',
 };
 const ico = (n) => `<svg class="ico ico-${n}" viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`;
 
@@ -192,12 +193,11 @@ function tile(r) {
   </span>`;
 }
 
-/** Lo que el día suma o resta a tus horas acumuladas: la cifra y, debajo, sus trozos del anillo. */
+/** Lo que el día suma o resta a tus horas acumuladas. */
 function suma(min) {
   if (!min) return '';
   return `<span class="row-fin">
     <span class="row-sum ${min > 0 ? 'good' : 'neg'}">${min > 0 ? '+' : ''}${fmtMin(min)}<span class="vh"> ${min > 0 ? 'acumuladas' : 'descontadas'}</span></span>
-    ${tira(min)}
   </span>`;
 }
 
@@ -277,54 +277,64 @@ function volverAHoy(modo) {
   return `<p class="center tight"><button type="button" class="link" data-hoy>${texto}</button></p>`;
 }
 
-/* ---------- El anillo: un trozo por cada hora que falta para el día libre ---------- */
+/* ---------- El medidor: un trozo por cada hora que falta para el día libre ---------- */
 
-/** Cuántos trozos tiene el anillo y cuántos minutos vale cada uno (con 8h para librar: 8 trozos de 1h). */
+/** Cuántos trozos tiene el medidor y cuántos minutos vale cada uno (con 8h para librar: 8 trozos de 1h). */
 function trozos() {
   const dia = Math.max(1, Math.round((Number(S().horasDiaLibre) || 8) * 60));
   const n = Math.max(2, Math.min(16, Math.round(dia / 60)));
   return { n, min: dia / n, dia };
 }
 
-/** Arco del trozo i de n, entero o solo una parte (0..1). El SVG ya está girado −90°: empieza arriba. */
-function arcoTrozo(i, n, parte = 1) {
-  const hueco = n > 12 ? 3 : 5;
-  const ancho = 360 / n - hueco;
-  const a0 = ((i * 360) / n + hueco / 2) * (Math.PI / 180);
-  const a1 = a0 + ancho * Math.max(0.04, parte) * (Math.PI / 180);
-  const p = (a) => `${(50 + 42 * Math.cos(a)).toFixed(2)} ${(50 + 42 * Math.sin(a)).toFixed(2)}`;
-  return `M${p(a0)}A42 42 0 0 1 ${p(a1)}`;
-}
-
 /**
- * Dibuja el anillo. `llenos` son los trozos encendidos (puede llevar decimales), `fantasma` los que
- * sumaría la primera jornada, `desde` el trozo a partir del cual se acaban de encender, y `destello`
- * pinta encima un anillo entero para el momento de ganar o gastar un día.
+ * El medidor de la tarjeta de saldo: un trozo por cada hora que hace falta para el día libre.
+ * `llenos` son los trozos encendidos (puede llevar decimales), `fantasma` los que sumaría la primera
+ * jornada y `desde` el trozo a partir del cual se acaban de encender.
  */
-function anilloSVG(n, llenos, { fantasma = 0, desde = null, destello = false } = {}) {
+function medidor(n, llenos, { fantasma = 0, desde = null } = {}) {
   let s = '';
-  for (let i = 0; i < n; i++) s += `<path class="ring-bg" d="${arcoTrozo(i, n)}"/>`;
-  for (let i = Math.floor(llenos); i < Math.min(n, llenos + fantasma); i++) s += `<path class="ring-ghost" d="${arcoTrozo(i, n)}"/>`;
-  for (let i = 0; i < Math.min(n, Math.ceil(llenos - 0.001)); i++) {
-    const nuevo = desde != null && i >= Math.floor(desde + 0.001);
-    s += `<path class="ring-fg${nuevo ? ' nuevo' : ''}" style="--i:${nuevo ? i - Math.floor(desde + 0.001) : 0}" d="${arcoTrozo(i, n, Math.min(1, llenos - i))}"/>`;
+  for (let i = 0; i < n; i++) {
+    const f = Math.max(0, Math.min(1, llenos - i));
+    const nuevo = f > 0 && desde != null && i >= Math.floor(desde + 0.001);
+    const cls = nuevo ? 'nuevo' : !f && i < Math.min(n, llenos + fantasma) ? 'fantasma' : '';
+    s += `<i${cls ? ` class="${cls}"` : ''} style="--f:${Math.round(f * 100)}%;--i:${nuevo ? i - Math.floor(desde + 0.001) : i}"></i>`;
   }
-  if (destello) for (let i = 0; i < n; i++) s += `<path class="ring-flash" style="--i:${i}" d="${arcoTrozo(i, n)}"/>`;
-  return `<svg viewBox="0 0 100 100" aria-hidden="true">${s}</svg>`;
+  return s;
 }
 
-/** Tira de trozos que una jornada suma (llenos) o que un día librado gasta (huecos). */
-function tira(min) {
-  const t = trozos();
-  const c = Math.min(t.n, Math.abs(min) / t.min);
-  if (c < 0.05) return '';
-  if (min < 0) return `<span class="ring mini librado tira-anillo" aria-hidden="true">${anilloSVG(t.n, 0)}</span>`;
-  let s = '';
-  for (let i = 0; i < Math.ceil(c - 0.001); i++) s += `<i style="--f:${Math.round(Math.min(1, c - i) * 100)}%"></i>`;
-  return `<span class="tira" aria-hidden="true">${s}</span>`;
+/** Horas trabajadas por día (de un mes, 'AAAA-MM') o por mes (de un año, 'AAAA'). */
+function serie(prefijo) {
+  return unaVez(`serie:${prefijo}`, () => {
+    const anual = prefijo.length === 4;
+    const n = anual ? 12 : new Date(Number(prefijo.slice(0, 4)), Number(prefijo.slice(5, 7)), 0).getDate();
+    const v = new Array(n).fill(0);
+    for (const r of state.registros) {
+      if (r.kind === 'libre' || r.kind === 'ajuste' || !r.fecha || !r.fecha.startsWith(prefijo)) continue;
+      const i = Number(anual ? r.fecha.slice(5, 7) : r.fecha.slice(8, 10)) - 1;
+      if (i >= 0 && i < n) v[i] += calcularJornada(r, S()).trabajadas;
+    }
+    return v;
+  });
 }
 
-/** Lo que acaba de pasar con tus horas, para que el anillo lo cuente: 'inicio' | 'suma' | 'gana' | 'gasta'. */
+/** Gráfica de columnas del periodo: de un vistazo, qué días (o meses) se ha trabajado y cuánto. */
+function grafica(prefijo, alto = '') {
+  const v = serie(prefijo);
+  const max = Math.max(...v);
+  if (!max) return '';
+  const anual = prefijo.length === 4;
+  const iMax = v.indexOf(max);
+  const medio = Math.round((v.length + 1) / 2);
+  const ejes = anual ? [...'EFMAMJJASOND'] : v.map((_, i) => (i === 0 || i + 1 === medio || i === v.length - 1 ? i + 1 : ''));
+  const donde = anual ? `en ${fecha(new Date(Number(prefijo), iMax, 1), { month: 'long' })}` : `el día ${iMax + 1}`;
+  return `<div class="grafica" role="img" aria-label="Horas trabajadas por ${anual ? 'mes' : 'día'}. El máximo, ${fmtMin(max)}, ${donde}.">
+    <div class="grafica-top"><span>Horas por ${anual ? 'mes' : 'día'}</span><span>Máximo <b>${fmtMin(max)}</b></span></div>
+    <div class="barras"${alto ? ` style="--alto:${alto}"` : ''}>${v.map((x) => `<span><i ${x ? `style="--v:${(x / max).toFixed(3)}"` : 'class="cero"'}></i></span>`).join('')}</div>
+    <div class="ejes" aria-hidden="true">${ejes.map((e) => `<span>${e}</span>`).join('')}</div>
+  </div>`;
+}
+
+/** Lo que acaba de pasar con tus horas, para que el medidor lo cuente: 'inicio' | 'suma' | 'gana' | 'gasta'. */
 let momento = { tipo: 'inicio', desde: 0 };
 let bolsaVista = null;
 
@@ -356,8 +366,8 @@ function ejemplo() {
       <span class="r extra"><small>Extra</small><b>+30m</b></span>
     </div>
     <div class="avance" aria-hidden="true">
-      <span class="ring mini">${anilloSVG(trozos().n, (t.acumula * 60) / trozos().min)}</span>
-      <p><b>${fmtMin(t.acumula * 60)}</b> de ${fmtMin(dia * 60)}: se enciende un trozo del anillo. Con el anillo completo, día libre.</p>
+      <div class="meter">${medidor(trozos().n, (t.acumula * 60) / trozos().min)}</div>
+      <p><b>${fmtMin(t.acumula * 60)}</b> de ${fmtMin(dia * 60)}: se enciende un trozo del medidor. Con el medidor completo, día libre.</p>
     </div>
   </div>`;
 }
@@ -371,48 +381,51 @@ function vInicio() {
   const b = bolsa();
   const tz = trozos();
   const m = momento;
-  momento = null; // el anillo lo cuenta una vez
+  momento = null; // el medidor lo cuenta una vez
   const rm = resumenPeriodo(state.registros, S(), mesISO());
   const pend = extraPendienteTotal(state.registros, S());
 
   const vacia = !state.registros.length;
   const tipo0 = S().tipos[0];
-  // Sin jornadas todavía: el anillo enseña en punteado lo que sumaría la primera, para que se entienda la idea.
+  // Sin jornadas todavía: el medidor enseña en punteado lo que sumaría la primera, para que se entienda la idea.
   const pFantasma = vacia && tipo0 ? Math.min(tz.n, (tipo0.acumula * 60) / tz.min) : 0;
   const pill = b.saldo < 0 ? `<span class="pill neg">Has librado ${fmtMin(-b.saldo)} de más</span>` : '';
   const dias = b.diasDisponibles;
-  // Con un día ya ganado y sin horas sueltas, el anillo se queda encendido entero: ese día está ahí, guardado.
-  const completo = dias > 0 && b.resto === 0;
-  // La tarjeta se ilumina según lo cerca que estés del día libre (de 0 a 1).
-  const luz = completo ? 1 : b.saldo > 0 ? b.resto / b.dia : 0;
+  // El medidor cuenta solo las horas sueltas hacia el siguiente día; los días ya ganados van en la etiqueta.
+  const llenos = b.saldo > 0 ? b.resto / tz.min : 0;
   // Mientras se aprende cómo va (pocas jornadas apuntadas), se explica qué es cada trozo.
   const aprendiendo = state.registros.length < 5;
+  const desde = m ? (m.tipo === 'suma' ? m.desde : m.tipo === 'gasta' ? null : 0) : null;
 
   return `
-  <h1 class="page-title"><span class="vh">MiGaffer: tus horas a </span>${esc(fmtHoy())}</h1>
+  <h1 class="page-title hoy"><span class="vh">MiGaffer: tus horas a </span>${esc(fmtHoy())}</h1>
   <div class="cols"><div class="col">
-  <section class="hero ${m ? 'prende' : ''}" style="--luz:${luz.toFixed(2)}" aria-label="Horas acumuladas">
-    <div class="hero-text">
-      <p class="eyebrow">Horas acumuladas</p>
+  <section class="hero" aria-label="Horas acumuladas">
+    <div class="saldo">
+      <div class="saldo-top">
+        <p class="eyebrow">Horas acumuladas</p>
+        <span class="badge ${dias ? 'good' : ''} ${m?.tipo === 'gana' ? 'gana' : ''}">${dias ? ico('check') : ''}${plural(dias, 'día libre', 'días libres')}</span>
+      </div>
       <p class="hero-num ${b.saldo < 0 ? 'neg' : ''}">${cifra(b.saldo)}</p>
       ${pill}
-      <p class="hero-sub">${completo ? `Anillo completo. Te faltan <b>${fmtMin(b.paraSiguiente)}</b> para el siguiente día libre.` : `Te ${b.paraSiguiente === 60 ? 'falta' : 'faltan'} <b>${fmtMin(b.paraSiguiente)}</b> para el siguiente día libre.`}</p>
-      ${aprendiendo ? `<p class="hero-sub">Cada trozo del anillo es ${tz.min === 60 ? 'una hora' : fmtMin(tz.min)}${pFantasma ? `, y cada jornada «${esc(tipo0.nombre)}» suma <b>${fmtMin(tipo0.acumula * 60)}</b>` : ''}.</p>` : ''}
     </div>
-    <div class="ring ${dias ? 'has' : ''} ${completo ? 'completo' : ''} ${m ? esc(m.tipo) : ''}" role="img" aria-label="${plural(dias, 'día libre disponible', 'días libres disponibles')}. Llevas ${dec(b.resto)} de ${dec(b.dia)} horas para el siguiente.">
-      ${anilloSVG(tz.n, completo ? tz.n : b.saldo > 0 ? b.resto / tz.min : 0, { fantasma: pFantasma, desde: m ? (m.tipo === 'suma' ? m.desde : m.tipo === 'gasta' ? null : 0) : null, destello: m?.tipo === 'gana' || m?.tipo === 'gasta' })}
-      <span class="ring-c"><b>${dias}</b><small>${dias === 1 ? 'día libre' : 'días libres'}</small></span>
+    <div class="meta-dia">
+      <div class="meta-top"><span>Siguiente día libre</span><span><b>${fmtMin(b.saldo > 0 ? b.resto : 0)}</b> de ${fmtMin(b.dia)}</span></div>
+      <div class="meter ${m?.tipo === 'gasta' ? 'gasta' : ''}" role="img" aria-label="Llevas ${dec(b.saldo > 0 ? b.resto : 0)} de ${dec(b.dia)} horas para el siguiente día libre.">${medidor(tz.n, llenos, { fantasma: pFantasma, desde })}</div>
+      <p class="hero-sub">Te ${b.paraSiguiente === 60 ? 'falta' : 'faltan'} <b>${fmtMin(b.paraSiguiente)}</b> para el siguiente día libre.${aprendiendo ? ` Cada trozo es ${tz.min === 60 ? 'una hora' : fmtMin(tz.min)}${pFantasma ? `, y cada jornada «${esc(tipo0.nombre)}» suma <b>${fmtMin(tipo0.acumula * 60)}</b>` : ''}.` : ''}</p>
     </div>
   </section>
 
-  <div class="actions duo">
-    <button type="button" class="btn primary" data-action="nueva-jornada">${ico('plus')}Añadir jornada</button>
-    <button type="button" class="btn" data-action="nuevo-libre">${ico('sun')}Librar un día</button>
+  <div class="quick">
+    <button type="button" class="principal" data-action="nueva-jornada" aria-label="Añadir jornada"><span class="q">${ico('plus')}</span><span class="t">Jornada</span></button>
+    <button type="button" data-action="nuevo-libre" aria-label="Librar un día"><span class="q">${ico('sun')}</span><span class="t">Librar</span></button>
+    <button type="button" data-action="nuevo-ajuste" aria-label="Ajuste de horas: festivo, vacaciones u otro ajuste"><span class="q">${ico('ajuste')}</span><span class="t">Ajuste</span></button>
+    ${state.registros.length ? `<button type="button" data-ir="resumen" aria-label="Ver el resumen del mes"><span class="q">${ico('sheet')}</span><span class="t">Resumen</span></button>` : ''}
   </div>
-  <p class="center tight"><button type="button" class="link" data-action="nuevo-ajuste">Festivo, vacaciones o ajuste de horas</button></p>
 
   ${vacia ? '' : `<div class="sec-head"><h2>${esc(cap(fecha(new Date(), { month: 'long' })))}</h2><button type="button" class="link" data-ir="resumen">Ver resumen</button></div>
   <section class="panel" aria-label="Este mes">
+    ${grafica(mesISO(), '3rem')}
     <div class="figs">
       ${fig('Jornadas', rm.dias)}
       ${fig('Trabajadas', fmtMin(rm.trabajadas))}
@@ -498,31 +511,13 @@ function vSemana() {
   ${notas ? `<div class="sec-head"><h2>Observaciones</h2></div><ul class="obs">${notas}</ul>` : ''}`;
 }
 
-/** El periodo en anillos: los completos son días ganados, el último va por donde vayas y los huecos son días librados. */
-function filaDias(r, diaMin) {
-  if (!diaMin) return '';
-  const t = trozos();
-  const ganados = Math.floor(r.acumulada / diaMin);
-  const resto = (r.acumulada % diaMin) / t.min;
-  const TOPE = 9;
-  let s = '';
-  for (let i = 0; i < Math.min(ganados, TOPE); i++) s += `<span class="ring mini lleno">${anilloSVG(t.n, t.n)}</span>`;
-  if (ganados > TOPE) s += `<span class="dias-mas">+${ganados - TOPE}</span>`;
-  if (resto > 0.01 || !ganados) s += `<span class="ring mini">${anilloSVG(t.n, resto)}</span>`;
-  if (r.diasLibres) {
-    s += '<span class="dias-sep"></span>';
-    for (let i = 0; i < Math.min(r.diasLibres, 6); i++) s += `<span class="ring mini librado">${anilloSVG(t.n, 0)}</span>`;
-    if (r.diasLibres > 6) s += `<span class="dias-mas">+${r.diasLibres - 6}</span>`;
-  }
-  return `<div class="dias-fila" aria-hidden="true">${s}</div>`;
-}
-
 function vResumen() {
   if (modoResumen === 'semana') return vSemana();
   const prefijo = modoResumen === 'mes' ? mes : mes.slice(0, 4);
   const label = modoResumen === 'mes' ? fmtMes(mes) : mes.slice(0, 4);
   const r = resumenPeriodo(state.registros, S(), prefijo);
   const diaMin = (Number(S().horasDiaLibre) || 0) * 60;
+  const ganados = diaMin ? Math.floor(r.acumulada / diaMin) : 0;
   const proyectos = r.proyectos.map((p) => `<li class="proj">
       <div class="proj-head"><span class="proj-name">${esc(p.proyecto)}</span><span class="proj-days">${plural(p.dias, 'jornada', 'jornadas')}</span></div>
       ${r.proyectos.length > 1 && r.trabajadas ? `<div class="proj-bar" aria-hidden="true"><i style="--p:${Math.round((p.trabajadas / r.trabajadas) * 100)}%"></i></div>` : ''}
@@ -541,11 +536,14 @@ function vResumen() {
   ${selectorMes(label)}
   ${volverAHoy(modoResumen)}
   <section class="panel lead" aria-label="Horas acumuladas">
-    <span class="fig-l">Horas acumuladas</span>
-    <span class="lead-v ${r.acumulada ? 'good' : ''}">${cifra(r.acumulada)}</span>
-    ${filaDias(r, diaMin)}
-    <span class="lead-n">${r.acumulada >= diaMin && diaMin ? `Dan para <b>${plural(Math.floor(r.acumulada / diaMin), 'día libre', 'días libres')}</b>${r.acumulada % diaMin ? ` y ${fmtMin(r.acumulada % diaMin)}` : ''}${r.diasLibres ? `. Has librado <b>${plural(r.diasLibres, 'día', 'días')}</b> (anillo tachado)` : ''}.` : `Cada ${fmtMin(diaMin)} acumuladas son un día libre.${r.diasLibres ? ` Has librado <b>${plural(r.diasLibres, 'día', 'días')}</b> (anillo tachado).` : ''}`}</span>
+    <div class="saldo-top">
+      <span class="eyebrow">Horas acumuladas</span>
+      ${ganados ? `<span class="badge good">${ico('check')}${plural(ganados, 'día libre', 'días libres')}</span>` : ''}
+    </div>
+    <span class="lead-v">${cifra(r.acumulada)}</span>
+    <span class="lead-n">${ganados ? `Dan para <b>${plural(ganados, 'día libre', 'días libres')}</b>${r.acumulada % diaMin ? ` y sobran ${fmtMin(r.acumulada % diaMin)}` : ''}.` : diaMin ? `Cada ${fmtMin(diaMin)} acumuladas son un día libre.` : ''}${r.diasLibres ? ` Has librado <b>${plural(r.diasLibres, 'día', 'días')}</b>.` : ''}</span>
   </section>
+  ${grafica(prefijo) ? `<section class="panel">${grafica(prefijo)}</section>` : ''}
   <dl class="panel libro" aria-label="Totales">
     ${linea('Jornadas', r.dias)}
     ${linea('Horas trabajadas', fmtMin(r.trabajadas))}
@@ -1322,7 +1320,7 @@ function usarPerfil(id) {
   state = cargar(id);
   mes = mesISO();
   semana = lunesDe(fechaISO());
-  momento = { tipo: 'inicio', desde: 0 }; // el anillo del otro perfil se enciende desde cero
+  momento = { tipo: 'inicio', desde: 0 }; // el medidor del otro perfil se enciende desde cero
   render();
   nube.activar(id, ganchosNube);
   toast(`Perfil «${perfilActivo().nombre}»`);
